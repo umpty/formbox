@@ -132,6 +132,31 @@ func (b *Body) Read(reader io.Reader, expected, limit int64) ([]byte, error) {
 	}
 }
 
+// Skip reads what is left of a body that is not wanted, and keeps nothing. Some browsers show nothing but a broken
+// connection when the answer comes before they have sent everything.
+func (b *Body) Skip(reader io.Reader, limit int64) error {
+	piece := make([]byte, firstBuffer)
+
+	for skipped := int64(0); skipped < limit; {
+		count, err := reader.Read(piece)
+		skipped += int64(count)
+
+		if errors.Is(err, io.EOF) {
+			return b.finish()
+		}
+
+		if err != nil {
+			return b.reason(err)
+		}
+
+		if err := b.note(int64(count)); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func (b *Body) grow(content []byte, expected, limit int64) ([]byte, error) {
 	size := max(int64(cap(content))*growth, firstBuffer)
 	if expected >= 0 {

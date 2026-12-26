@@ -116,6 +116,14 @@ for (const engine of ["chromium", "webkit", "firefox"]) {
     const page = await owner.locator(".filled").textContent();
     expect(`${name}: the text arrived`, page.includes("\u00e9\u20ac\u4f60\nsecond line") && page.includes("r\u00e9sum\u00e9 \u201cone\u201d.txt"));
     expect(`${name}: once`, !(await owner.locator(".facts").textContent()).includes("times"));
+    await visitor.goto(siteAddress);
+    await visitor.fill("#name", name);
+    await visitor.fill("#email", "ann@example.org");
+    await visitor.fill("#message", "large");
+    await visitor.setInputFiles("[name=file]", { name: "large", mimeType: "text/plain", buffer: Buffer.alloc(20 << 20) });
+    await visitor.click("button");
+    await visitor.waitForURL("**/f/**");
+    expect(`${name}: too large is said, and not a broken connection`, (await visitor.locator("h1").textContent()) === "Niet verstuurd, dit is te groot");
     await context.close();
   }
   await browser.close();

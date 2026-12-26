@@ -120,6 +120,7 @@ Nobody knows who fills in a form, so every visitor is a stranger. Nothing that i
 | Memory for bodies | 128 MB, or four of the largest | A half, by the same rule. It is taken as the body arrives | | The other half |
 | Time for a body | | | 10 seconds, and one more for each 32 KB that came, up to 60 | |
 | Size of an entry | 256 KB of text, 200 fields, 20 files, `--max-upload` for all files | | | |
+| What comes after an entry got too large | | | 256 MB, in its place and at the same speed. It is thrown away, but some browsers show no answer before they have sent everything | |
 | Rate | | `--rate` a minute, six minutes of it at once. Up to ten times as much is stored as suspected | 10 at once, then one every 10 seconds, for each form | What a form gets is its own |
 | Storage | `--max-storage` | A half. An eighth for what is suspected | What the rates let through | An eighth for suspected entries of others: all of them get a quarter |
 | Free space between two looks at the disk, a second | A half of what is free above `--min-free`, because the journal needs as much again | What is stored counts, what is refused does not | | |

@@ -34,6 +34,7 @@ The first three were run on the same day in a container with a small disk, a mai
 2. **Mail that does not arrive is visible.** It is tried for three days, and every page of the interface says how much waits and why.
 3. **Nothing is thrown away in silence.** What looks like spam is on a list of its own with the reason, and a mail says once a day that there is something on it. The filter asks nobody else, needs no script and no puzzle, and what it finds and what it gets wrong was [measured](spam.md).
 4. **Deleting deletes.** The text is gone from every file of the database when the page comes back. How long entries stay is set for each form, and no address of a visitor is stored unless the form asks for it.
+5. **It is small.** One binary of 15 MB and one process, which holds 7 MB of memory when nothing happens and about 32 MB with 50,000 entries and 50 visitors at once.
 
 ## Stack
 

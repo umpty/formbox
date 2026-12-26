@@ -187,3 +187,21 @@ func TestSaysWhenTimeCannotBeLimited(t *testing.T) {
 		assert.Is(t, "error", err, errReset)
 	}
 }
+
+func TestSkipsWhatNobodyWants(t *testing.T) {
+	t.Parallel()
+
+	room := share.New(limits())
+	body, line := enter(t, room, 1, 0)
+	assert.OK(t, body.Skip(strings.NewReader(strings.Repeat("x", 200<<10)), 1<<20))
+	assert.True(t, "nothing hurries the answer", line.deadline().IsZero())
+
+	body, _ = enter(t, room, 1, 0)
+	rest := strings.NewReader(strings.Repeat("x", 200<<10))
+	assert.OK(t, body.Skip(rest, 64<<10))
+	assert.Equal(t, "no more than the limit", rest.Len(), 136<<10)
+
+	assert.Is(t, "a connection that breaks", body.Skip(blocked{}, 1), errReset)
+	body.Leave()
+	assert.Is(t, "a body that was sent away", body.Skip(strings.NewReader("x"), 10), share.ErrBusy)
+}

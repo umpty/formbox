@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -81,6 +82,11 @@ func (w *Web) sendFile(writer http.ResponseWriter, request *http.Request) error 
 
 // cutOff ends the connection, because an answer that is half there must not look complete.
 func (w *Web) cutOff(err error) error {
+	if failure, ok := errors.AsType[*net.OpError](err); ok {
+		// The rest of it is the address of the reader.
+		err = failure.Err
+	}
+
 	w.options.Log.Warn("a download was cut off", "error", err)
 	panic(http.ErrAbortHandler)
 }

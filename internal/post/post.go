@@ -40,6 +40,8 @@ const (
 	TextBytes = 256 << 10
 	// encoded is how much larger a text gets on its way: three bytes for each one.
 	encoded = 3
+	// skipBytes is how much of an entry that is too large is still taken before the answer.
+	skipBytes = 256 << 20
 )
 
 // The fields that are for formbox and not for the owner.
@@ -341,10 +343,6 @@ func (p *Post) read(visit *visit) (body []byte, leave func(), problem string) {
 		limit += p.limits.Upload
 	}
 
-	if visit.request.ContentLength > limit {
-		return nil, nothing, TooLarge
-	}
-
 	place, err := p.room.Enter(visit.writer, visit.form.ID, 0)
 	if err != nil {
 		return nil, nothing, p.unread(err, Broken)
@@ -352,7 +350,18 @@ func (p *Post) read(visit *visit) (body []byte, leave func(), problem string) {
 
 	door.Claim(visit.request.Context())
 
-	body, err = place.Read(http.MaxBytesReader(visit.writer, visit.request.Body, limit), visit.request.ContentLength, limit)
+	if visit.request.ContentLength <= limit {
+		body, err = place.Read(http.MaxBytesReader(visit.writer, visit.request.Body, limit), visit.request.ContentLength, limit)
+	}
+
+	if _, large := errors.AsType[*http.MaxBytesError](err); large || visit.request.ContentLength > limit {
+		if err = place.Skip(visit.request.Body, skipBytes); err != nil {
+			p.log.Debug("the rest of an entry did not come", "error", err)
+		}
+
+		return nil, place.Leave, TooLarge
+	}
+
 	if err != nil {
 		return nil, place.Leave, p.unread(err, Incomplete)
 	}
@@ -361,10 +370,6 @@ func (p *Post) read(visit *visit) (body []byte, leave func(), problem string) {
 }
 
 func (p *Post) unread(err error, otherwise string) string {
-	if _, large := errors.AsType[*http.MaxBytesError](err); large {
-		return TooLarge
-	}
-
 	if errors.Is(err, share.ErrBusy) {
 		return TooMany
 	}

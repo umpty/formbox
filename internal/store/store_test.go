@@ -556,6 +556,7 @@ func TestAttemptsComeBackWithTheClock(t *testing.T) {
 
 	later := world.now.Add(time.Hour)
 	assert.OK(t, world.Settle(t.Context(), 1, store.Result{Error: "x", Next: &later}))
+	assert.Equal(t, "not yet", len(world.due(t, store.Mail)), 0)
 	world.set(-48 * time.Hour)
 
 	drift := assert.Must(world.KeepTime(t.Context()))(t)
