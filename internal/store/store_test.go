@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -415,6 +416,11 @@ func traces(t *testing.T, directory, text string) int {
 	count := 0
 
 	for _, entry := range assert.Must(os.ReadDir(directory))(t) {
+		// These two hold locks and no content, and Windows lets nobody else read them.
+		if strings.HasSuffix(entry.Name(), "-shm") || strings.HasSuffix(entry.Name(), ".lock") {
+			continue
+		}
+
 		content := assert.Must(os.ReadFile(filepath.Join(directory, entry.Name())))(t) //nolint:gosec // the test made them
 		count += bytes.Count(content, []byte(text))
 	}
@@ -714,7 +720,10 @@ func TestWritesBackups(t *testing.T) {
 	path := filepath.Join(directory, "formbox.db")
 	assert.OK(t, world.Backup(t.Context(), path))
 	assert.Is(t, "a file that is there", world.Backup(t.Context(), path), store.ErrExists)
-	assert.Equal(t, "mode", assert.Must(os.Stat(path))(t).Mode().Perm()&0o077, os.FileMode(0))
+
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, "mode", assert.Must(os.Stat(path))(t).Mode().Perm()&0o077, os.FileMode(0))
+	}
 
 	left := filepath.Join(world.options.Directory, "unfinished-"+strings.Repeat("a", 26)+".db")
 	assert.OK(t, os.WriteFile(left, nil, 0o600))
@@ -787,4 +796,15 @@ func TestManyAtOnce(t *testing.T) {
 	state := assert.Must(world.Forms(t.Context()))(t)[0]
 	assert.Equal(t, "stored", state.New, int64(200))
 	assert.Equal(t, "refused", state.Refused[0].Count, int64(5))
+}
+
+// Nobody can cut the power in a test, so this looks at the settings that make a commit reach the disk.
+func TestACommitReachesTheDisk(t *testing.T) {
+	t.Parallel()
+
+	world := open(t)
+
+	for name, want := range map[string]string{"synchronous": "2", "fullfsync": "1", "checkpoint_fullfsync": "1", "journal_mode": "wal", "secure_delete": "1"} {
+		assert.Equal(t, name, assert.Must(world.Text(t.Context(), "PRAGMA "+name))(t), want)
+	}
 }

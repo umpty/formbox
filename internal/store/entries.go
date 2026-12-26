@@ -13,7 +13,8 @@ import (
 )
 
 const (
-	manyRows = 200
+	manyRows     = 200
+	portionBytes = 16 << 20
 	// fewRows is how many whole entries are in memory at once.
 	fewRows = 50
 )
@@ -249,19 +250,13 @@ func (s *Store) each(ctx context.Context, filter *Filter, latest int64, state st
 
 	for before := latest + 1; ; {
 		//nolint:gosec // the conditions are made of constants
-		rows, err := s.read.QueryContext(ctx, "SELECT e.id FROM entries e JOIN forms f ON f.id = e.form_id WHERE "+conditions+
+		rows, err := s.read.QueryContext(ctx, "SELECT e.id, e.room FROM entries e JOIN forms f ON f.id = e.form_id WHERE "+conditions+
 			" AND e.id < ? AND e.state <> ? ORDER BY e.id DESC LIMIT ?", append(append([]any{}, arguments...), before, state, manyRows)...)
 		if err != nil {
 			return total, wrap("entries", err)
 		}
 
-		ids, err := collectRows(rows, func(scan func(...any) error) (int64, error) {
-			var id int64
-
-			failure := scan(&id)
-
-			return id, wrap("entries", failure)
-		})
+		ids, err := portion(rows)
 		if err != nil || len(ids) == 0 {
 			return total, err
 		}
@@ -279,23 +274,44 @@ func (s *Store) each(ctx context.Context, filter *Filter, latest int64, state st
 			return total, err
 		}
 
+		s.residue.Store(true)
+
+		// The journal would otherwise need as much room as everything together, when there may be little left.
+		if err := s.erase(ctx); err != nil {
+			return total, err
+		}
+
 		total += len(ids)
 		before = ids[len(ids)-1]
 	}
+}
+
+// portion takes so many entries that one transaction with them stays small, and at least one.
+func portion(rows *sql.Rows) ([]int64, error) {
+	var (
+		ids  []int64
+		size int64
+	)
+
+	_, err := collectRows(rows, func(scan func(...any) error) (struct{}, error) {
+		var id, room int64
+
+		failure := scan(&id, &room)
+		if size += room; len(ids) == 0 || size < portionBytes {
+			ids = append(ids, id)
+		}
+
+		return struct{}{}, wrap("entries", failure)
+	})
+
+	return ids, err
 }
 
 // Delete removes every entry that a filter finds up to a number, and tells how many. Nothing of them is left in the files.
 func (s *Store) Delete(ctx context.Context, filter *Filter, latest int64) (int, error) {
 	defer s.Queued.Raise()
 
-	total, err := s.each(ctx, filter, latest, "", func(transaction *sql.Tx, id int64) error { return deleteEntry(ctx, transaction, id) })
-	s.residue.Store(true)
-
-	if err != nil {
-		return total, err
-	}
-
-	return total, s.erase(ctx)
+	return s.each(ctx, filter, latest, "", func(transaction *sql.Tx, id int64) error { return deleteEntry(ctx, transaction, id) })
 }
 
 func deleteEntry(ctx context.Context, transaction *sql.Tx, id int64) error {

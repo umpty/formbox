@@ -312,6 +312,9 @@ func (w *Web) handle(do func(http.ResponseWriter, *http.Request) error) http.Han
 		case err == nil, errors.Is(err, context.Canceled):
 		case errors.Is(err, store.ErrNotFound):
 			err = w.problem(writer, request, http.StatusNotFound, "Not found")
+		case errors.Is(err, store.ErrFull):
+			w.options.Log.Error("a page failed", "error", err)
+			err = w.problem(writer, request, http.StatusServiceUnavailable, "The disk is full")
 		default:
 			w.options.Log.Error("a page failed", "error", err)
 			err = w.problem(writer, request, http.StatusInternalServerError, "That did not work")

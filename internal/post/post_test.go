@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -252,6 +253,7 @@ func TestGoesWhereTheOwnerAllows(t *testing.T) {
 		{plain, okPath, "", own(plain)},
 		{plain, evilPage, site, own(plain)},
 		{plain, "//evil.example/", site, own(plain)},
+		{plain, "///evil.example/", site, own(plain)},
 		{plain, `/\evil.example/`, site, own(plain)},
 		{plain, "/\t/evil.example/", site, own(plain)},
 		{plain, "https://www.example.com@evil.example/", site, own(plain)},
@@ -469,6 +471,29 @@ func TestOneVisitorCannotUseUpAForm(t *testing.T) {
 	assert.Equal(t, "a little later", world.send(t, owner, nil, "n", "y").status, http.StatusSeeOther)
 }
 
+func TestOneVisitorHasFewPlaces(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 10)
+	owner := world.form(t, nil)
+
+	for range 4 {
+		conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", world.Listener.Addr().String()))(t)
+		t.Cleanup(func() { assert.Close(t, conn) })
+
+		_, err := io.WriteString(conn, "POST "+post.Prefix+owner.Key+" HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 198.51.100.7\r\nContent-Length: 9\r\n\r\na=")
+		assert.OK(t, err)
+	}
+
+	for deadline := time.Now().Add(time.Minute); world.send(t, owner, nil, "a", "").status != http.StatusTooManyRequests; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("one visitor has as many places as he wants")
+		}
+	}
+
+	assert.Equal(t, "another one", world.send(t, owner, with(nil, 1), "a", "1").status, http.StatusSeeOther)
+}
+
 func TestAFloodIsSuspectedAndThenRefused(t *testing.T) {
 	t.Parallel()
 
@@ -539,8 +564,8 @@ func FuzzAnyEntryIsStoredOrRefused(f *testing.F) {
 	f.Add(pairs, []byte("a=1&_next=//x"), site)
 	f.Add("multipart/form-data; boundary=x", []byte("--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--x--"), "null")
 
-	storage, err := store.Open(f.Context(), store.Options{Directory: f.TempDir()})
-	assert.OK(f, err)
+	storage := assert.Must(store.Open(f.Context(), store.Options{Directory: f.TempDir()}))(f)
+	f.Cleanup(func() { assert.OK(f, storage.Close()) })
 
 	owner := &store.Form{Name: "x", Uploads: true, JudgeText: true, KeepAddress: true}
 	id := assert.Must(storage.CreateForm(f.Context(), owner))(f)

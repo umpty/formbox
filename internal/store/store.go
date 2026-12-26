@@ -297,6 +297,10 @@ func wrap(what string, err error) error {
 		return ErrNotFound
 	}
 
+	if isFull(err) {
+		return fmt.Errorf("%s: %w: %w", what, ErrFull, err)
+	}
+
 	return fmt.Errorf("%s: %w", what, err)
 }
 

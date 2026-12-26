@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	netmail "net/mail"
 	"net/url"
@@ -119,4 +120,83 @@ func TestSaysWhenItIsNotReady(t *testing.T) {
 	address, _ = running(t, nil)
 	assert.Equal(t, "ready", status(t, address+"/readyz", nil), http.StatusOK)
 	assert.Equal(t, "too large", status(t, address+"/login", url.Values{"password": {strings.Repeat("x", 300<<10)}}), http.StatusRequestEntityTooLarge)
+}
+
+// begin sends the start of a request that is never finished by itself.
+func begin(t *testing.T, address, head string) net.Conn {
+	t.Helper()
+
+	conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(address, "http://")))(t)
+	t.Cleanup(func() { assert.Close(t, conn) })
+
+	_, err := io.WriteString(conn, head)
+	assert.OK(t, err)
+
+	return conn
+}
+
+func TestABodyOnItsWayKeepsItsConnection(t *testing.T) {
+	t.Parallel()
+
+	address, settings := running(t, func(settings *server.Settings) { settings.Connections = 4 })
+
+	beside := assert.Must(store.Open(t.Context(), store.Options{Directory: settings.Data, Beside: true}))(t)
+	defer assert.Close(t, beside)
+
+	id := assert.Must(beside.CreateForm(t.Context(), &store.Form{Name: "Contact", KeepDays: 30}))(t)
+	form := assert.Must(beside.Form(t.Context(), id))(t)
+	conn := begin(t, address, "POST "+post.Prefix+form.Key+" HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 6\r\n\r\nnam")
+
+	time.Sleep(1500 * time.Millisecond)
+
+	for range 8 {
+		begin(t, address, "GET / HTTP/1.1\r\n")
+	}
+
+	time.Sleep(500 * time.Millisecond)
+
+	_, err := io.WriteString(conn, "e=x")
+	assert.OK(t, err)
+
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	assert.OK(t, err)
+	assert.OK(t, response.Body.Close())
+	assert.Equal(t, "status", response.StatusCode, http.StatusSeeOther)
+}
+
+func TestTheOwnerHasPlacesOfHisOwn(t *testing.T) {
+	t.Parallel()
+
+	address, settings := running(t, func(settings *server.Settings) { settings.Connections = 16 })
+
+	beside := assert.Must(store.Open(t.Context(), store.Options{Directory: settings.Data, Beside: true}))(t)
+	defer assert.Close(t, beside)
+
+	assert.OK(t, beside.SetPassword(t.Context(), "x"))
+
+	secret := assert.Must(beside.NewSession(t.Context()))(t)
+
+	for range 2 {
+		begin(t, address, "POST /login HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\na")
+	}
+
+	request := assert.Must(http.NewRequestWithContext(t.Context(), http.MethodGet, address+"/", http.NoBody))(t)
+	request.Header.Set("Cookie", "formbox="+secret)
+
+	response, err := http.DefaultClient.Do(request)
+	assert.OK(t, err)
+	assert.OK(t, response.Body.Close())
+	assert.Equal(t, "status", response.StatusCode, http.StatusOK)
+}
+
+func TestNobodyWaitsForeverForABody(t *testing.T) {
+	t.Parallel()
+
+	address, _ := running(t, nil)
+	conn := begin(t, address, "POST /static/nothing HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\na")
+
+	assert.OK(t, conn.SetReadDeadline(time.Now().Add(time.Minute)))
+
+	_, err := io.Copy(io.Discard, conn)
+	assert.OK(t, err)
 }

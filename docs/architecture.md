@@ -81,7 +81,7 @@ After 30 mails about a form in an hour the next entries come in one summary an h
 
 ### Deleting
 
-`secure_delete` overwrites what a deleted row took in the file with zeros. The journal still has the pages as they were, so after every deletion it is written back and cut to nothing. A program that reads at that moment can be in the way, and then the cleaning of the next minute does it, and the first one after a start. What is out of reach: copies that a file system or a disk made of the blocks, backups, and mail that was sent.
+`secure_delete` overwrites what a deleted row took in the file with zeros. The journal still has the pages as they were, so after every deletion it is written back and cut to nothing. A program that reads at that moment can be in the way, and then the cleaning of the next minute does it, and the first one after a start. Entries are deleted in portions of at most 16 MB, so that the journal does not need as much room as everything together. What is out of reach: copies that a file system or a disk made of the blocks, backups, and mail that was sent.
 
 ## Time
 
@@ -95,7 +95,7 @@ The next attempt of a delivery is a time on the wall. When the clock goes back, 
 |---|---|---|---|---|
 | Entries | Any fault of process, disk or power | | A visitor read that his message was sent, and it is gone | Answer after the commit, one writer, tests that kill the process and fill the disk |
 | Entries | The filter | | A message is held back and nobody knows | It is stored, listed with the reason and named in a mail |
-| Disk and memory | `/f/<key>` | Internet | Floods, large and many files, slow senders | Limits on size, rate, storage, memory, connections and time, with a [share](#shares) for each form and visitor. A part of the disk is always left free, so that deleting still works |
+| Disk and memory | `/f/<key>` | Internet | Floods, large and many files, slow senders | Limits on size, rate, storage, memory, connections and time, with a [share](#shares) for each form and visitor. formbox leaves a part of the disk free, which deleting needs |
 | The mailbox of the owner | Everything in an entry | Internet to mail | More headers, more recipients, text that looks like another field, a flood of mail | Headers are made of checked values, and nothing of a visitor is one by itself. Values are indented below their names. Plain text only. Summaries after 30 mails in an hour |
 | Other people | The mail server | Internet to mail | The server sends mail to an address that a visitor chose | It never does. Recipients are in the settings of the form |
 | The browser of the owner | Everything in an entry | Internet to browser | Text that runs as HTML or script, or that deceives the eye | Pages come from templates that escape. No inline script, `default-src 'none'`. Files are downloads with a neutral type. Control and direction characters are shown as escapes |
@@ -122,7 +122,7 @@ Nobody knows who fills in a form, so every visitor is a stranger. Nothing that i
 | Size of an entry | 256 KB of text, 200 fields, 20 files, `--max-upload` for all files | | | |
 | Rate | | `--rate` a minute, six minutes of it at once. Up to ten times as much is stored as suspected | 10 at once, then one every 10 seconds, for each form | What a form gets is its own |
 | Storage | `--max-storage` | A half. An eighth for what is suspected | What the rates let through | An eighth for suspected entries of others: all of them get a quarter |
-| Free space between two looks at the disk, a second | What is free | What is stored counts, what is refused does not | | |
+| Free space between two looks at the disk, a second | A half of what is free above `--min-free`, because the journal needs as much again | What is stored counts, what is refused does not | | |
 | Writing to the disk | One writer | As much as the rates let through, and refusals as one row for each reason every five seconds | | |
 | Mail | 4 on their way | One at a time, 30 an hour, then summaries | | |
 | Webhooks | 8 on their way, 15 seconds each | One at a time | | |
@@ -135,7 +135,7 @@ What stays with strangers: many addresses together can use up the rate of one fo
 
 ## Constraints
 
-Linux, macOS and Windows, on x86-64 and ARM64. The budgets are in [brief.md](brief.md#budgets), measured on a Linux worker of GitHub.
+Linux, macOS and Windows, on x86-64 and ARM64. The budgets are in [brief.md](brief.md#budgets), measured on a Linux worker of GitHub. Thirty visitors who send 9 MB of files each at the same moment took it to 340 MB of memory.
 
 ## Design tokens
 

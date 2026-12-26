@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -64,6 +65,9 @@ type arrival struct {
 	clues  string
 	done   chan stored
 }
+
+// errNoRoom is a full storage that was seen in time. When the disk itself is full, the transaction is broken.
+var errNoRoom = fmt.Errorf("%w: no room is left", ErrFull)
 
 type stored struct {
 	uid string
@@ -171,7 +175,7 @@ func (s *Store) storeBatch(batch []*arrival) {
 
 	for index, one := range batch {
 		if err != nil {
-			results[index] = stored{err: fullOr(err)}
+			results[index] = stored{err: err}
 		}
 
 		one.done <- results[index]
@@ -182,15 +186,6 @@ func (s *Store) storeBatch(batch []*arrival) {
 	}
 }
 
-// fullOr gives a full disk its own error.
-func fullOr(err error) error {
-	if isFull(err) {
-		return errors.Join(ErrFull, err)
-	}
-
-	return err
-}
-
 // insert stores a batch in one transaction. What is refused by itself does not hold up the others.
 func (s *Store) insert(ctx context.Context, batch []*arrival, results []stored) error {
 	return s.transaction(ctx, func(transaction *sql.Tx) error {
@@ -198,7 +193,7 @@ func (s *Store) insert(ctx context.Context, batch []*arrival, results []stored) 
 			uid, err := s.insertOne(ctx, transaction, one)
 
 			switch {
-			case errors.Is(err, ErrPart), errors.Is(err, ErrFull), errors.Is(err, ErrNotFound):
+			case errors.Is(err, ErrPart), errors.Is(err, errNoRoom), errors.Is(err, ErrNotFound):
 				results[index] = stored{err: err}
 			case err != nil:
 				return err
@@ -236,7 +231,7 @@ func (s *Store) admit(ctx context.Context, transaction *sql.Tx, one *arrival) er
 
 	switch {
 	case size > s.space.left:
-		return ErrFull
+		return errNoRoom
 	case own+size > total/formShare,
 		one.Suspected && (suspected+size > total/suspectedShare || all+size > total/suspicionShare):
 		return ErrPart
@@ -303,9 +298,9 @@ func (s *Store) queue(ctx context.Context, transaction *sql.Tx, id int64) error 
 
 	tick := s.tick()
 
-	row := transaction.QueryRowContext(ctx, `SELECT e.state, e.form_id, f.recipients, f.hook, (SELECT count(*) FROM entries
-		WHERE form_id = e.form_id AND tick > ?2 AND id <> e.id AND state <> 'suspected' AND unsaid = 0)
-		FROM entries e JOIN forms f ON f.id = e.form_id WHERE e.id = ?1`, id, (tick - mailSpan).Milliseconds())
+	row := transaction.QueryRowContext(ctx, `SELECT e.state, e.form_id, f.recipients, f.hook, (SELECT count(*) FROM (SELECT 1 FROM entries
+		WHERE form_id = e.form_id AND tick > ?2 AND id <> e.id AND state <> 'suspected' AND unsaid = 0 LIMIT ?3))
+		FROM entries e JOIN forms f ON f.id = e.form_id WHERE e.id = ?1`, id, (tick - mailSpan).Milliseconds(), singly)
 	if err := row.Scan(&state, &formID, &recipients, &hook, &mailed); err != nil {
 		return wrap("queue", err)
 	}

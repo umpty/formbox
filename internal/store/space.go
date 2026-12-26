@@ -5,7 +5,10 @@ import (
 	"time"
 )
 
-const spaceInterval = time.Second
+const (
+	spaceInterval = time.Second
+	copiesOnDisk  = 2
+)
 
 type space struct {
 	measured time.Duration
@@ -57,7 +60,8 @@ func (s *Store) measure(ctx context.Context) error {
 		return err
 	}
 
-	left := usage.Free - s.options.MinFree
+	// What is stored is in the journal first, and for a while in both.
+	left := (usage.Free - s.options.MinFree) / copiesOnDisk
 	if s.options.MaxStorage > 0 {
 		left = min(left, s.options.MaxStorage-usage.Used)
 	}

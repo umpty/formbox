@@ -201,7 +201,7 @@ Every option of `formbox serve` is also a variable. An option wins.
 | `FORMBOX_RATE` | `--rate` | `10` | Entries per minute for each form in the long run, six minutes of it at once. Up to ten times as many are stored as suspected |
 | `FORMBOX_MAX_UPLOAD` | `--max-upload` | `10M` | Largest size of all files of an entry, up to 100M |
 | `FORMBOX_MAX_STORAGE` | `--max-storage` | `10G` | Refuse entries when the data is this large, 0 for no limit |
-| `FORMBOX_MIN_FREE` | `--min-free` | `256M` | Refuse entries when the disk has less free than this |
+| `FORMBOX_MIN_FREE` | `--min-free` | `256M` | Refuse entries when the disk has less free than this. The rest is what deleting needs, which on a full disk fails and says so |
 | `FORMBOX_INSECURE_HTTP` | `--insecure-http` | `false` | Allow a public address without https |
 
 ### Backup and password

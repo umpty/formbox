@@ -3,14 +3,14 @@ PLAYWRIGHT := mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ce
 .PHONY: extra screens spam learn
 
 extra:
-	FORMBOX_KILLS=60 FORMBOX_BUDGETS=1 go test -count=1 -v -timeout 30m -run 'Killed|FullDisk|Budgets' ./cmd/formbox
+	FORMBOX_KILLS=60 FORMBOX_BUDGETS=1 go test -count=1 -v -timeout 30m -run 'Killed|FullDisk|WhenItIsFull|Budgets' ./cmd/formbox
 	go test -run '^$$' -fuzz FuzzReadsWhatIsWritten -fuzztime 60s ./internal/form
 	go test -run '^$$' -fuzz FuzzAnythingIsReadOrRefused -fuzztime 60s ./internal/form
 	go test -run '^$$' -fuzz FuzzAnyEntryIsStoredOrRefused -fuzztime 60s ./internal/post
 
 screens:
 	CGO_ENABLED=0 GOOS=linux go build -o dist/screens/formbox ./cmd/formbox
-	docker run --rm --ipc=host --cpus 2 --memory 2g --volume "$(CURDIR):/project:ro" --volume "$(CURDIR)/dist/screens:/work" $(PLAYWRIGHT) \
+	docker run --rm --ipc=host --volume "$(CURDIR):/project:ro" --volume "$(CURDIR)/dist/screens:/work" $(PLAYWRIGHT) \
 		sh -c 'cd /work && npm install --silent --no-audit --no-fund playwright@1.65.2 axe-core@4.14.1 && node /project/scripts/screens.mjs /work/formbox /work /work/shots'
 
 spam:

@@ -91,7 +91,8 @@ In [architecture.md](architecture.md#threats).
 ## Done
 
 - A visitor who read that his message was sent finds it with the owner, after `kill -9` at any moment. A test kills the server again and again under load.
-- With a full disk every entry is refused with 503 and given back, nothing that was stored is lost, deleting still works, and it goes on by itself when there is space.
+- With a full disk every entry is refused with 503 and given back, nothing that was stored is lost, and it goes on by itself when there is space.
+- While `--min-free` keeps its part of the disk free, signing in and deleting still work. When something else fills the disk, the pages say so and nothing breaks.
 - A mail server that is down shows on every page, and its mail arrives when it is back.
 - The text of a deleted entry is in no file of the data directory, shown by a test that fails with a weaker setting of the database.
 - No field of an entry can add a header or a recipient to a mail, run a formula in a spreadsheet, or run in the browser of the owner.

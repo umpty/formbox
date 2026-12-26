@@ -37,26 +37,20 @@ func (s *Store) Clean(ctx context.Context) (Cleaned, error) {
 	s.residue.Store(true)
 	s.Queued.Raise()
 
-	return Cleaned{Unsent: unsent, More: true}, nil
+	return Cleaned{Unsent: unsent, More: true}, s.erase(ctx)
 }
 
 func (s *Store) cleanable(ctx context.Context) ([]int64, error) {
 	const day = 24 * 60 * 60 * 1000
 
-	rows, err := s.read.QueryContext(ctx, `SELECT e.id FROM forms f JOIN entries e ON e.form_id = f.id
+	rows, err := s.read.QueryContext(ctx, `SELECT e.id, e.room FROM forms f JOIN entries e ON e.form_id = f.id
 		AND e.tick < CASE WHEN f.deleted = 1 THEN ?1 WHEN f.keep_days = 0 THEN -1 ELSE ?2 - f.keep_days * ?3 END LIMIT ?4`,
 		int64(math.MaxInt64), s.tick().Milliseconds(), day, manyRows)
 	if err != nil {
 		return nil, wrap("clean", err)
 	}
 
-	return collectRows(rows, func(scan func(...any) error) (int64, error) {
-		var id int64
-
-		failure := scan(&id)
-
-		return id, wrap("clean", failure)
-	})
+	return portion(rows)
 }
 
 // remove deletes what is too old. What never reached anybody is counted, so that it does not vanish without a word.

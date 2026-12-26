@@ -18,30 +18,41 @@ import (
 // The workflow extra gives them both.
 
 const (
-	piece   = 200 << 10
-	unbound = "10000"
+	piece      = 200 << 10
+	unbound    = "10000"
+	everything = "all"
 )
 
-// TestSurvivesAFullDisk needs a file system of a few megabytes at the path in FORMBOX_SMALL_DISK.
-func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest,cyclop // it measures the disk, step by step
+// smallDisk makes a server on a file system of a few megabytes, at the path in FORMBOX_SMALL_DISK.
+// A file takes a part of it. The result removes that file.
+func smallDisk(t *testing.T, name, free string) (running *server, owner *owner, makeRoom func()) {
+	t.Helper()
+
 	small := os.Getenv("FORMBOX_SMALL_DISK")
 	if small == "" {
 		t.Skip("FORMBOX_SMALL_DISK is not set")
 	}
 
 	coverage.Lock()
-	defer coverage.Unlock()
+	t.Cleanup(coverage.Unlock)
 
-	filler := filepath.Join(small, "filler")
+	filler, data := filepath.Join(small, "filler"), filepath.Join(small, name)
 	check(t, os.WriteFile(filler, make([]byte, 4<<20), 0o600)) //nolint:gosec // whoever runs the test chooses the path
 
-	// The settings leave nothing free, so that the disk itself gets full.
-	data := filepath.Join(small, "data")
-	running := serve(t, data, "--min-free", "0", "--rate", unbound)
-	owner := settle(t, running)
+	running = serve(t, data, "--min-free", free, "--rate", unbound)
+	owner = settle(t, running)
+
+	t.Cleanup(func() { check(t, os.RemoveAll(data)) }) //nolint:gosec // whoever runs the test chooses the path
+
+	return running, owner, func() { check(t, os.Remove(filler)) } //nolint:gosec // see above
+}
+
+// fillUp makes two more forms and sends entries until thirty are refused, and returns the others with the number of their form.
+func fillUp(t *testing.T, running *server, owner *owner) map[string]int {
+	t.Helper()
+
 	paths := []string{owner.path, newForm(t, running, owner), newForm(t, running, owner)}
-	confirmed := map[string]int{}
-	refused := 0
+	confirmed, refused := map[string]int{}, 0
 
 	for number := 0; refused < 30 && number < 1000; number++ {
 		form := number % len(paths)
@@ -66,13 +77,43 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest,cyclop // it me
 		t.Fatalf("%d confirmed and %d refused, the disk was never full", len(confirmed), refused)
 	}
 
-	intact(t, running, owner, confirmed)
-	running.kill(t)
-	running = serve(t, data, "--min-free", "0", "--rate", unbound)
+	t.Logf("%d confirmed, %d refused", len(confirmed), refused)
+
+	return confirmed
+}
+
+// The setting leaves nothing free, so that the disk itself gets full.
+func TestLosesNothingOnAFullDisk(t *testing.T) { //nolint:paralleltest // it measures the disk
+	running, owner, makeRoom := smallDisk(t, "full", "0")
+	confirmed := fillUp(t, running, owner)
 	intact(t, running, owner, confirmed)
 
-	// Deleting is what an owner does now.
-	submit(t, owner.client, running.address+"/delete", url.Values{"form": {"2"}, "state": {"all"}, "latest": {"99999"}})
+	// There may or may not be a last page for this. It says which, and nothing breaks.
+	got, err := call(t, owner.client, http.MethodPost, running.address+"/delete", url.Values{"form": {"2"}, "state": {everything}, "latest": {"1"}})
+	check(t, err)
+
+	if got.status != http.StatusOK && !strings.Contains(got.body, "The disk is full") {
+		t.Errorf("delete: %d %s", got.status, got.body)
+	}
+
+	running.kill(t)
+	running = serve(t, filepath.Join(os.Getenv("FORMBOX_SMALL_DISK"), "full"), "--min-free", "0", "--rate", unbound)
+	intact(t, running, owner, confirmed)
+	makeRoom()
+	check(t, running.send(t, owner.path, "space again"))
+
+	confirmed["space again"] = 1
+	intact(t, running, owner, confirmed)
+	running.stop(t)
+}
+
+// With the part of the disk that is left free, everything but storing goes on.
+func TestDeletesWhenItIsFull(t *testing.T) { //nolint:paralleltest // it measures the disk
+	running, owner, _ := smallDisk(t, "spare", "6M")
+	confirmed := fillUp(t, running, owner)
+	submit(t, owner.client, running.address+"/logout", nil)
+	submit(t, owner.client, running.address+"/login", url.Values{changing: {phrase}})
+	submit(t, owner.client, running.address+"/delete", url.Values{"form": {"2"}, "state": {everything}, "latest": {"99999"}})
 
 	for message, form := range confirmed {
 		if form == 2 {
@@ -81,13 +122,13 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest,cyclop // it me
 	}
 
 	intact(t, running, owner, confirmed)
-	check(t, os.Remove(filler)) //nolint:gosec // whoever runs the test chooses the path
-	check(t, running.send(t, owner.path, "space again"))
+
+	// It looks at the disk once a second.
+	wait(t, "room", func() bool { return running.send(t, owner.path, "space again") == nil })
 
 	confirmed["space again"] = 1
 	intact(t, running, owner, confirmed)
 	running.stop(t)
-	t.Logf("%d confirmed, %d refused", len(confirmed), refused)
 }
 
 func intact(t *testing.T, running *server, owner *owner, confirmed map[string]int) {
@@ -177,7 +218,7 @@ func TestMeetsItsBudgets(t *testing.T) { //nolint:paralleltest // it measures ti
 
 	begun = time.Now()
 
-	submit(t, owner.client, running.address+"/delete", url.Values{"form": {"1"}, "state": {"all"}, "latest": {"99999999"}})
+	submit(t, owner.client, running.address+"/delete", url.Values{"form": {"1"}, "state": {everything}, "latest": {"99999999"}})
 	t.Logf("delete a tenth of it: %v", time.Since(begun))
 	running.stop(t)
 }
