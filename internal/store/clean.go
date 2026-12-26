@@ -43,7 +43,7 @@ func (s *Store) Clean(ctx context.Context) (Cleaned, error) {
 func (s *Store) cleanable(ctx context.Context) ([]int64, error) {
 	const day = 24 * 60 * 60 * 1000
 
-	rows, err := s.read.QueryContext(ctx, `SELECT e.id, e.room FROM forms f JOIN entries e ON e.form_id = f.id
+	rows, err := s.read.QueryContext(ctx, `SELECT e.id, e.room FROM forms f CROSS JOIN entries e ON e.form_id = f.id
 		AND e.tick < CASE WHEN f.deleted = 1 THEN ?1 WHEN f.keep_days = 0 THEN -1 ELSE ?2 - f.keep_days * ?3 END LIMIT ?4`,
 		int64(math.MaxInt64), s.tick().Milliseconds(), day, manyRows)
 	if err != nil {

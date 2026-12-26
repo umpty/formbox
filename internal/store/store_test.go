@@ -808,3 +808,12 @@ func TestACommitReachesTheDisk(t *testing.T) {
 		assert.Equal(t, name, assert.Must(world.Text(t.Context(), "PRAGMA "+name))(t), want)
 	}
 }
+
+// A form with many entries must not make the next one slower.
+func TestLooksUpTheSameContentByItsHash(t *testing.T) {
+	t.Parallel()
+
+	world := open(t)
+	plan := assert.Must(world.Plan(t.Context(), "SELECT max(id) FROM entries WHERE form_id = 1 AND digest = x'00' AND tick > 5"))(t)
+	assert.Contains(t, plan, "entries_digest (form_id=? AND digest=? AND tick>?)")
+}

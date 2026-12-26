@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // OpenWith opens a database whose format has these further steps.
@@ -47,4 +48,25 @@ func (s *Store) Hold(ctx context.Context) (release func() error, err error) {
 	err = transaction.QueryRowContext(ctx, "SELECT count(*) FROM entries").Scan(&count)
 
 	return transaction.Rollback, err //nolint:wrapcheck // only for tests
+}
+
+// Plan returns how the database looks something up.
+func (s *Store) Plan(ctx context.Context, query string) (string, error) {
+	rows, err := s.write.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query)
+	if err != nil {
+		return "", err //nolint:wrapcheck // only for tests
+	}
+
+	steps, err := collectRows(rows, func(scan func(...any) error) (string, error) {
+		var (
+			id, parent, unused int
+			step               string
+		)
+
+		failure := scan(&id, &parent, &unused, &step)
+
+		return step, failure
+	})
+
+	return strings.Join(steps, "\n"), err
 }

@@ -43,7 +43,7 @@ CREATE INDEX entries_form ON entries (form_id, id);
 CREATE INDEX entries_state ON entries (state, id);
 CREATE INDEX entries_form_state ON entries (form_id, state, id);
 CREATE INDEX entries_tick ON entries (form_id, tick);
-CREATE INDEX entries_digest ON entries (form_id, digest);
+CREATE INDEX entries_digest ON entries (form_id, digest, tick);
 CREATE INDEX entries_unsaid ON entries (form_id) WHERE unsaid = 1;
 
 CREATE TABLE files (
