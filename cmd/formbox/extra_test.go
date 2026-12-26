@@ -23,6 +23,7 @@ const (
 	everything = "all"
 	formKey    = "form"
 	latestKey  = "latest"
+	stateKey   = "state"
 )
 
 // smallDisk makes a server on a file system of a few megabytes, at the path in FORMBOX_SMALL_DISK.
@@ -91,7 +92,7 @@ func TestLosesNothingOnAFullDisk(t *testing.T) { //nolint:paralleltest // it mea
 	intact(t, running, owner, confirmed)
 
 	// There may or may not be a last page for this. It says which, and nothing breaks.
-	got, err := call(t, owner.client, http.MethodPost, running.address+"/delete", url.Values{formKey: {"2"}, "state": {everything}, latestKey: {"1"}})
+	got, err := call(t, owner.client, http.MethodPost, running.address+"/delete", url.Values{formKey: {"2"}, stateKey: {everything}, latestKey: {"1"}})
 	check(t, err)
 
 	if got.status != http.StatusOK && !strings.Contains(got.body, "The disk is full") {
@@ -115,7 +116,7 @@ func TestDeletesWhenItIsFull(t *testing.T) { //nolint:paralleltest // it measure
 	confirmed := fillUp(t, running, owner)
 	submit(t, owner.client, running.address+"/logout", nil)
 	submit(t, owner.client, running.address+"/login", url.Values{changing: {phrase}})
-	submit(t, owner.client, running.address+"/delete", url.Values{formKey: {"2"}, "state": {everything}, latestKey: {"99999"}})
+	submit(t, owner.client, running.address+"/delete", url.Values{formKey: {"2"}, stateKey: {everything}, latestKey: {"99999"}})
 
 	for message, form := range confirmed {
 		if form == 2 {
@@ -220,7 +221,7 @@ func TestMeetsItsBudgets(t *testing.T) { //nolint:paralleltest // it measures ti
 
 	begun = time.Now()
 
-	submit(t, owner.client, running.address+"/delete", url.Values{formKey: {"1"}, "state": {everything}, latestKey: {"99999999"}})
+	submit(t, owner.client, running.address+"/delete", url.Values{formKey: {"1"}, stateKey: {everything}, latestKey: {"99999999"}})
 	t.Logf("delete a tenth of it: %v", time.Since(begun))
 	running.stop(t)
 }
