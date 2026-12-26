@@ -128,10 +128,10 @@ func (w *world) suspect(t *testing.T, owner *store.Form, message string) string 
 	return assert.Must(w.Add(one))(t)
 }
 
-func (w *world) due(t *testing.T, kind string) []store.Delivery {
+func (w *world) due(t *testing.T) []store.Delivery {
 	t.Helper()
 
-	due, _, err := w.Due(t.Context(), kind)
+	due, _, err := w.Due(t.Context(), store.Mail)
 	assert.OK(t, err)
 
 	return due
@@ -252,7 +252,7 @@ func TestTriesAgainUntilItArrives(t *testing.T) {
 	world.add(t, owner, "two")
 	world.add(t, other, "three")
 
-	due := world.due(t, store.Mail)
+	due := world.due(t)
 	assert.Equal(t, "one for each form", len(due), 2)
 
 	later := world.now.Add(time.Hour)
@@ -322,7 +322,7 @@ func TestManyEntriesComeInASummary(t *testing.T) {
 		var found []store.Summary
 
 		for {
-			due := world.due(t, store.Mail)
+			due := world.due(t)
 			if len(due) == 0 {
 				return found
 			}
@@ -556,14 +556,14 @@ func TestAttemptsComeBackWithTheClock(t *testing.T) {
 
 	later := world.now.Add(time.Hour)
 	assert.OK(t, world.Settle(t.Context(), 1, store.Result{Error: "x", Next: &later}))
-	assert.Equal(t, "not yet", len(world.due(t, store.Mail)), 0)
+	assert.Equal(t, "not yet", len(world.due(t)), 0)
 	world.set(-48 * time.Hour)
 
 	drift := assert.Must(world.KeepTime(t.Context()))(t)
 	assert.Equal(t, "drift", drift, -48*time.Hour)
 
 	world.wait(61 * time.Minute)
-	assert.Equal(t, "due", len(world.due(t, store.Mail)), 1)
+	assert.Equal(t, "due", len(world.due(t)), 1)
 }
 
 func TestAFloodOfOneFormLeavesRoomForOthers(t *testing.T) {

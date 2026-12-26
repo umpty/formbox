@@ -196,8 +196,8 @@ func (p *Post) thank(visit *visit) {
 		return
 	}
 
-	to := visit.next
-	if !p.mayGo(visit, to) {
+	to := destination(visit)
+	if to == "" {
 		to = visit.form.Thanks
 	}
 
@@ -205,22 +205,31 @@ func (p *Post) thank(visit *visit) {
 		to = Prefix + visit.form.Key + sentPath + "?lang=" + p.language(visit)
 	}
 
-	http.Redirect(visit.writer, visit.request, p.absolute(visit, to), http.StatusSeeOther)
+	http.Redirect(visit.writer, visit.request, to, http.StatusSeeOther)
 }
 
-// mayGo tells whether a visitor may be sent to an address that came with the form. Only the sites of the form are
-// known to belong to the owner. Anything else would lend the name of this server to strangers.
-func (*Post) mayGo(visit *visit, address string) bool {
-	parsed, valid := parse(address)
+// destination returns the address that came with the form, when the visitor may be sent there. Only the sites of the
+// form are known to belong to the owner. Anything else would lend the name of this server to strangers.
+func destination(visit *visit) string {
+	parsed, valid := parse(visit.next)
 	if !valid {
-		return false
+		return ""
 	}
 
-	if parsed.Scheme == "" && parsed.Host == "" {
-		return strings.HasPrefix(address, "/") && !strings.HasPrefix(address, "//") && slices.Contains(visit.form.Sites, visit.origin)
+	if isPath(visit.next) && slices.Contains(visit.form.Sites, visit.origin) {
+		return visit.origin + visit.next
 	}
 
-	return slices.Contains(visit.form.Sites, strings.ToLower(parsed.Scheme+"://"+parsed.Host))
+	if slices.Contains(visit.form.Sites, strings.ToLower(parsed.Scheme+"://"+parsed.Host)) {
+		return visit.next
+	}
+
+	return ""
+}
+
+// isPath finds addresses that stay on a site. With a second slash, of either kind, it would be the name of another one.
+func isPath(address string) bool {
+	return address[0] == '/' && (len(address) == 1 || address[1] != '/' && address[1] != '\\')
 }
 
 // parse refuses what browsers read in another way than this program does.
@@ -232,13 +241,4 @@ func parse(address string) (*url.URL, bool) {
 	parsed, err := url.Parse(address)
 
 	return parsed, err == nil && parsed.User == nil && parsed.Opaque == ""
-}
-
-// absolute completes a path with the site that the form is on.
-func (*Post) absolute(visit *visit, address string) string {
-	if strings.HasPrefix(address, Prefix+visit.form.Key) || !strings.HasPrefix(address, "/") {
-		return address
-	}
-
-	return visit.origin + address
 }
