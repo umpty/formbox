@@ -28,6 +28,8 @@ The first three were run on the same day in a container with a small disk, a mai
 | Formbricks | Read | Surveys with logic, analysis, many languages | Needs PostgreSQL, Redis and gigabytes of memory. Forms are made in it and shown by its script, a plain HTML form does not post to it | |
 | Staticman | Read | Plain forms, entries become files in Git | For comments, not for messages: they are public or in a repository. No release since 2024 | |
 
+The scorer of dsforms was also given the texts that the [filter](spam.md) was measured with, one by one and with its own threshold of 6. It found 12 of 352 pieces of spam from YouTube, 1 of 196 text messages, 46 of 1832 from Telegram and mail, and 365 of 6353 in Russian. Of the normal messages it suspected 234 of 12,365 in Russian and 21 of 4230 from Telegram and mail, and none of the others. It also counts how often an address posts and whether a hidden field is filled in, which this leaves out for both.
+
 ## What makes this one worth using
 
 1. **An entry is on the disk before the visitor reads that it was sent**, also after `kill -9` and with a full disk, and both are shown by tests that anyone can run. When it cannot be stored the visitor gets his own text back, with a button to send it again.

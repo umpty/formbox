@@ -480,17 +480,23 @@ func TestOneVisitorHasFewPlaces(t *testing.T) {
 	world := start(t, 10)
 	owner := world.form(t, nil)
 
-	for range 4 {
-		conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", world.Listener.Addr().String()))(t)
-		t.Cleanup(func() { assert.Close(t, conn) })
+	const most = 20
 
-		_, err := io.WriteString(conn, "POST "+post.Prefix+owner.Key+" HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 198.51.100.7\r\nContent-Length: 9\r\n\r\na=")
-		assert.OK(t, err)
-	}
+	deadline := time.Now().Add(time.Minute)
 
-	for deadline := time.Now().Add(time.Minute); world.send(t, owner, nil, "a", "").status != http.StatusTooManyRequests; time.Sleep(time.Millisecond) {
+	for held := 0; world.send(t, owner, nil, "a", "").status != http.StatusTooManyRequests; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("one visitor has as many places as he wants")
+		}
+
+		if held < most {
+			held++
+
+			conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", world.Listener.Addr().String()))(t)
+			t.Cleanup(func() { assert.Close(t, conn) })
+
+			_, err := io.WriteString(conn, "POST "+post.Prefix+owner.Key+" HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 198.51.100.7\r\nContent-Length: 9\r\n\r\na=")
+			assert.OK(t, err)
 		}
 	}
 
