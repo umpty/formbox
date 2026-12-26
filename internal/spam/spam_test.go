@@ -68,6 +68,21 @@ func TestFindsWhatFormsGet(t *testing.T) {
 	}
 }
 
+// offers are written for this test, in the way of what contact forms get. They say nothing about how much is found.
+func TestFindsOffers(t *testing.T) {
+	t.Parallel()
+
+	var offers []string
+
+	assert.OK(t, json.Unmarshal(assert.Must(os.ReadFile(filepath.Join("testdata", "offers.json")))(t), &offers))
+
+	for _, offer := range offers {
+		if clues := judge(nameField, "Eric Jones", "email", "eric@example.org", messageField, offer); spam.Sum(clues) < spam.Enough {
+			t.Errorf("only %d points for %q: %v", spam.Sum(clues), offer, clues)
+		}
+	}
+}
+
 func TestEveryClue(t *testing.T) {
 	t.Parallel()
 
@@ -75,6 +90,7 @@ func TestEveryClue(t *testing.T) {
 		clue   string
 		fields []string
 	}{
+		{spam.Topic, []string{messageField, "casino"}},
 		{spam.Link, []string{messageField, "see http://example.com for the details of what I mean, and tell me what you think of it all"}},
 		{spam.Links, []string{messageField, "a.example.com b.example.com/x www.example.org"}},
 		{spam.NameLink, []string{nameField, "example.com", messageField, "x"}},

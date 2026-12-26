@@ -16,6 +16,7 @@ const Enough = 10
 
 const (
 	certain = 10
+	almost  = 8
 	strong  = 6
 	medium  = 4
 	weak    = 2
@@ -32,6 +33,7 @@ const (
 	manyPictures = 4
 	loudLetters  = 30
 	loudShare    = 5
+	manyTopics   = 3
 	reading      = 64 << 10
 
 	surely   = 0.9
@@ -66,6 +68,7 @@ const (
 	Shortened = "shortened link"
 	Offer     = "reads like advertising"
 	Half      = "reads a little like advertising"
+	Topic     = "what forms are spammed with"
 	Random    = "random letters"
 	Mixed     = "mixed alphabets"
 	Styled    = "styled letters"
@@ -207,6 +210,20 @@ func (j *judge) text(text string) {
 	j.found(len(found) > 0 && len(found) < manyLinks, Link, weak)
 	j.found(slices.ContainsFunc(found, isShortened), Shortened, medium)
 	j.found(len(found) > 0 && len(strings.Fields(text)) <= fewWords, Bare, medium)
+	j.advertising(text)
+}
+
+// advertising looks for what forms are spammed with, and at the words in general.
+func (j *judge) advertising(text string) {
+	switch count := topics(text); {
+	case count >= manyTopics:
+		j.found(true, Topic, certain)
+	case count > 1:
+		j.found(true, Topic, almost)
+	case count > 0:
+		j.found(true, Topic, medium)
+	default:
+	}
 
 	switch likely := Likely(text); {
 	case likely >= surely:
