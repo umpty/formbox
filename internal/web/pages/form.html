@@ -47,7 +47,7 @@
               <label for="sites">Sites</label>
               <textarea id="sites" name="sites" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="sites-rule{{if eq .Data.Field "sites"}} sites-error{{end}}"{{if eq .Data.Field "sites"}} aria-invalid="true"{{end}}>
 {{join .Data.Form.Sites "\n"}}</textarea>
-              <small id="sites-rule">One per line, such as https://www.example.com. Entries from elsewhere are suspected</small>
+              <small id="sites-rule">One per line, such as https://www.example.com</small>
               {{- if eq .Data.Field "sites"}}
               <p class="error" id="sites-error" role="alert">{{.Data.Error}}</p>
               {{- end}}

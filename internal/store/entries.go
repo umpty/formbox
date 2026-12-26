@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -215,7 +216,14 @@ func (s *Store) Move(ctx context.Context, filter *Filter, latest int64, state st
 
 	return s.each(ctx, filter, latest, state, func(transaction *sql.Tx, id int64) error {
 		var before string
-		if err := transaction.QueryRowContext(ctx, "SELECT state FROM entries WHERE id = ?", id).Scan(&before); err != nil {
+
+		err := transaction.QueryRowContext(ctx, "SELECT state FROM entries WHERE id = ?", id).Scan(&before)
+		if errors.Is(err, sql.ErrNoRows) {
+			// It was deleted a moment ago.
+			return nil
+		}
+
+		if err != nil {
 			return wrap("move", err)
 		}
 
