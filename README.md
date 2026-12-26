@@ -131,7 +131,7 @@ Two fields change the answer. They are not stored:
 
 An address elsewhere in `_next` is ignored, so that nobody can use your server to send people somewhere.
 
-A script can send the same form with `fetch` and gets JSON when it asks for it:
+A script can send the same form with `fetch`, and gets JSON:
 
 ```js
 const answer = await fetch(form.action, { method: "POST", body: new FormData(form), headers: { Accept: "application/json" } });

@@ -17,7 +17,7 @@
           <thead><tr><th>Reason</th><th class="number">Count</th><th>Last</th></tr></thead>
           <tbody>
             {{- range .}}
-            <tr><td class="bad">{{if eq .Reason "expired"}}deleted by age before it was sent{{else}}{{.Reason}}{{end}}</td><td class="number" data-label="Count">{{.Count}}</td><td>{{template "time" .LastAt}}</td></tr>
+            <tr><td class="bad">{{if eq .Reason "expired"}}deleted by age before it was sent or done{{else}}{{.Reason}}{{end}}</td><td class="number" data-label="Count">{{.Count}}</td><td>{{template "time" .LastAt}}</td></tr>
             {{- end}}
           </tbody>
         </table>

@@ -227,7 +227,7 @@ func TestTakesAnEntryAndThanks(t *testing.T) {
 
 	thanks := world.call(t, http.MethodGet, got.header.Get("Location"), nil, "")
 	assert.Contains(t, thanks.body, `<html lang="nl">`, "Bedankt, je bericht is verstuurd", `<a href="https://www.example.com">Terug naar www.example.com</a>`)
-	assert.Contains(t, thanks.header.Get("Content-Security-Policy"), "default-src 'none'")
+	assert.Contains(t, thanks.header.Get("Content-Security-Policy"), "default-src 'none'", "form-action 'self' "+site)
 	assert.Lacks(t, thanks.body, "<script", "style=")
 }
 
@@ -376,7 +376,7 @@ func TestRefusesWhatIsNoEntry(t *testing.T) {
 		{"nothing filled in", http.MethodPost, path, pairs, "a=&b=+", http.StatusUnprocessableEntity, "nothing was filled in"},
 		{"an unknown form", http.MethodPost, post.Prefix + "nothing", pairs, "a=1", http.StatusNotFound, noForm},
 		{"another path", http.MethodPost, path + "/x", pairs, "a=1", http.StatusNotFound, noForm},
-		{"a visit", http.MethodGet, path, pairs, "", http.StatusMethodNotAllowed, noForm},
+		{"a visit", http.MethodGet, path, pairs, "", http.StatusMethodNotAllowed, "only takes what a form sends"},
 		{"json", http.MethodPost, path, jsonKind, "{}", http.StatusBadRequest, "arrived damaged"},
 		{"too much text", http.MethodPost, path, pairs, "a=" + strings.Repeat("x", 300<<10), http.StatusRequestEntityTooLarge, tooLarge},
 		{"too much of anything", http.MethodPost, path, pairs, "a=" + strings.Repeat("x", 800<<10), http.StatusRequestEntityTooLarge, tooLarge},
@@ -434,6 +434,9 @@ func TestAnswersScripts(t *testing.T) {
 
 	got := world.send(t, owner, map[string]string{acceptHeader: jsonKind}, "a", "1")
 	assert.Equal(t, "answer", []any{got.status, got.body, got.header.Get("Access-Control-Allow-Origin")}, []any{http.StatusOK, "{\"ok\":true}\n", site})
+
+	got = world.send(t, owner, map[string]string{acceptHeader: "*/*", "Sec-Fetch-Mode": "cors"}, "a", "0")
+	assert.Equal(t, "a script that asks for nothing", got.body, "{\"ok\":true}\n")
 
 	got = world.send(t, owner, map[string]string{acceptHeader: jsonKind}, "a", "")
 	assert.Equal(t, "type", got.header.Get(kindHeader), "application/problem+json")

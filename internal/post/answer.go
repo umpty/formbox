@@ -27,6 +27,7 @@ var texts []byte
 type words struct {
 	Sent    string `json:"sent"`
 	Missing string `json:"missing"`
+	Visit   string `json:"visit"`
 	Later   string `json:"later"`
 	Busy    string `json:"busy"`
 	Large   string `json:"large"`
@@ -53,6 +54,7 @@ type say func(*words) string
 
 func saySent(text *words) string    { return text.Sent }
 func sayMissing(text *words) string { return text.Missing }
+func sayVisit(text *words) string   { return text.Visit }
 func sayLater(text *words) string   { return text.Later }
 func sayBusy(text *words) string    { return text.Busy }
 func sayLarge(text *words) string   { return text.Large }
@@ -155,8 +157,9 @@ func hiddenFields(visit *visit) []form.Field {
 	return hidden
 }
 
+// wantsJSON finds scripts, also those that forgot to say so. They could not read the page behind a redirect.
 func wantsJSON(request *http.Request) bool {
-	return strings.Contains(request.Header.Get("Accept"), kindJSON)
+	return strings.Contains(request.Header.Get("Accept"), kindJSON) || request.Header.Get("Sec-Fetch-Mode") == "cors"
 }
 
 func (p *Post) answerJSON(visit *visit, status int, text string) {

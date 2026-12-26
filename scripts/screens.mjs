@@ -80,6 +80,8 @@ await owner.click("button.primary");
 sitePage = await owner.locator("#snippet").textContent();
 await owner.goto(`${base}/forms/new`);
 await owner.fill("#name", "Without files, and with quite a long name that has to wrap somewhere");
+await owner.fill("#sites", siteAddress);
+await owner.fill("#thanks", `${siteAddress}/thanks`);
 await owner.click("button.primary");
 const plainForm = /action="([^"]+)"/.exec(await owner.locator("#snippet").textContent())[1];
 await owner.goto(`${base}/?state=all`);
@@ -201,7 +203,7 @@ for (const engine of ["chromium", "webkit", "firefox"]) {
       await look(visitor, `${engine}-${colorScheme}-${width}-given-back`);
       expect(`${engine}: the text is given back`, (await visitor.locator("textarea").inputValue()) === `${long}\nmore`);
       await visitor.click("button");
-      await visitor.waitForURL("**/sent**");
+      await visitor.waitForURL("**/thanks");
       await stranger.close();
     }
   }

@@ -2,6 +2,7 @@
   "en": {
     "sent": "Thank you, your message has been sent",
     "missing": "There is no form at this address",
+    "visit": "This address only takes what a form sends",
     "later": "Not sent. Please try again later",
     "busy": "Not sent, too many messages at once. Please try again in a minute",
     "large": "Not sent, this is too large",
@@ -16,6 +17,7 @@
   "nl": {
     "sent": "Bedankt, je bericht is verstuurd",
     "missing": "Op dit adres staat geen formulier",
+    "visit": "Dit adres neemt alleen formulieren aan",
     "later": "Niet verstuurd. Probeer het later opnieuw",
     "busy": "Niet verstuurd, te veel berichten tegelijk. Probeer het over een minuut opnieuw",
     "large": "Niet verstuurd, dit is te groot",
@@ -30,6 +32,7 @@
   "de": {
     "sent": "Danke, Ihre Nachricht wurde gesendet",
     "missing": "Unter dieser Adresse gibt es kein Formular",
+    "visit": "Diese Adresse nimmt nur Formulare an",
     "later": "Nicht gesendet. Bitte versuchen Sie es später noch einmal",
     "busy": "Nicht gesendet, zu viele Nachrichten auf einmal. Bitte versuchen Sie es in einer Minute noch einmal",
     "large": "Nicht gesendet, das ist zu groß",
@@ -44,6 +47,7 @@
   "fr": {
     "sent": "Merci, votre message a été envoyé",
     "missing": "Il n'y a pas de formulaire à cette adresse",
+    "visit": "Cette adresse n'accepte que des formulaires",
     "later": "Message non envoyé. Veuillez réessayer plus tard",
     "busy": "Message non envoyé, trop de messages à la fois. Veuillez réessayer dans une minute",
     "large": "Message non envoyé, il est trop volumineux",
@@ -58,6 +62,7 @@
   "es": {
     "sent": "Gracias, su mensaje ha sido enviado",
     "missing": "No hay ningún formulario en esta dirección",
+    "visit": "Esta dirección solo acepta formularios",
     "later": "No enviado. Inténtelo de nuevo más tarde",
     "busy": "No enviado, demasiados mensajes a la vez. Inténtelo de nuevo en un minuto",
     "large": "No enviado, es demasiado grande",
@@ -72,6 +77,7 @@
   "it": {
     "sent": "Grazie, il messaggio è stato inviato",
     "missing": "A questo indirizzo non c'è nessun modulo",
+    "visit": "Questo indirizzo accetta solo moduli",
     "later": "Non inviato. Riprovare più tardi",
     "busy": "Non inviato, troppi messaggi insieme. Riprovare tra un minuto",
     "large": "Non inviato, è troppo grande",
@@ -86,6 +92,7 @@
   "pt": {
     "sent": "Obrigado, a sua mensagem foi enviada",
     "missing": "Não há nenhum formulário neste endereço",
+    "visit": "Este endereço só aceita formulários",
     "later": "Não enviada. Tente novamente mais tarde",
     "busy": "Não enviada, demasiadas mensagens ao mesmo tempo. Tente novamente dentro de um minuto",
     "large": "Não enviada, é demasiado grande",
@@ -100,6 +107,7 @@
   "pl": {
     "sent": "Dziękujemy, wiadomość została wysłana",
     "missing": "Pod tym adresem nie ma formularza",
+    "visit": "Ten adres przyjmuje tylko formularze",
     "later": "Nie wysłano. Spróbuj ponownie później",
     "busy": "Nie wysłano, zbyt wiele wiadomości naraz. Spróbuj ponownie za minutę",
     "large": "Nie wysłano, wiadomość jest za duża",

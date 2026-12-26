@@ -52,7 +52,6 @@ const (
 	Flood     = "too many at once"
 	Word      = "word on your list"
 	Markup    = "link markup"
-	Owner     = "marked by you"
 )
 
 // The clues that need others.

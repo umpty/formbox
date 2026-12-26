@@ -22,7 +22,7 @@ func size(count int64) string {
 
 func machineTime(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
-func clockTime(at time.Time) string { return at.UTC().Format("2006-01-02 15:04") }
+func clockTime(at time.Time) string { return at.UTC().Format("2006-01-02 15:04 UTC") }
 
 func number(count int64, one, many string) string {
 	if count == 1 {

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -259,6 +260,8 @@ func turnAway(writer http.ResponseWriter, status int, text string) {
 // An entry gets more once its form is known.
 func (s *Server) prompt(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		defer func() { s.reportPanic(recover()) }()
+
 		if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(pageTime)); err != nil {
 			s.log.Error("a request has no limit in time", "error", err)
 			turnAway(writer, http.StatusServiceUnavailable, "try again later")
@@ -268,6 +271,18 @@ func (s *Server) prompt(next http.Handler) http.Handler {
 
 		next.ServeHTTP(writer, request)
 	})
+}
+
+// reportPanic writes down a bug. The HTTP server would do it with the address of the visitor.
+func (s *Server) reportPanic(problem any) {
+	switch problem {
+	case nil:
+	case http.ErrAbortHandler:
+		panic(http.ErrAbortHandler)
+	default:
+		s.log.Error("a request ran into a bug", "problem", fmt.Sprint(problem), "stack", string(debug.Stack()))
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // route takes entries out before anything else, because they have limits of their own.
@@ -421,7 +436,7 @@ func (s *Server) cleanAll(ctx context.Context) {
 	}
 
 	if unsent > 0 {
-		s.log.Warn("entries were deleted by age before they were sent", "count", unsent)
+		s.log.Warn("entries were deleted by age before they were sent or done", "count", unsent)
 	}
 
 	if err := s.store.Summarize(ctx); err != nil && ctx.Err() == nil {

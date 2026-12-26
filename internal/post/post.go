@@ -205,7 +205,7 @@ func (p *Post) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Cache-Control", "no-store")
-	header.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	header.Set("Content-Security-Policy", policy(nil))
 
 	key, rest, _ := strings.Cut(strings.TrimPrefix(request.URL.Path, Prefix), "/")
 	visit := &visit{writer: writer, request: request, visitor: visitor.Of(request), origin: origin(request)}
@@ -237,16 +237,23 @@ func (p *Post) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	case rest == "":
 		hurry(writer)
 		header.Set("Allow", http.MethodPost)
-		p.answer(visit, http.StatusMethodNotAllowed, sayMissing)
+		p.answer(visit, http.StatusMethodNotAllowed, sayVisit)
 	default:
 		hurry(writer)
 		p.answer(visit, http.StatusNotFound, sayMissing)
 	}
 }
 
+// policy is what the answers may do. An entry that is sent again can end on a page of the owner, and some browsers
+// also hold a redirect against the policy.
+func policy(sites []string) string {
+	return "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action " + strings.Join(append([]string{"'self'"}, sites...), " ")
+}
+
 // allow lets a script on one of the sites of the form read the answer.
 func (p *Post) allow(visit *visit) {
 	header := visit.writer.Header()
+	header.Set("Content-Security-Policy", policy(visit.form.Sites))
 	header.Add("Vary", "Origin")
 
 	if visit.origin != "" && p.isHome(visit) {

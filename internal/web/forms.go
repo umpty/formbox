@@ -266,17 +266,28 @@ func checkSites(form *store.Form) error {
 
 	for index, site := range form.Sites {
 		parsed, err := url.Parse(strings.TrimSuffix(site, "/"))
-		if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != https || parsed.Path != "" || parsed.User != nil || parsed.RawQuery != "" {
+		if err != nil || !isOrigin(parsed) {
 			return errSite
 		}
 
 		form.Sites[index] = parsed.Scheme + "://" + strings.ToLower(parsed.Host)
 	}
 
-	slices.Sort(form.Sites)
-	form.Sites = slices.Compact(form.Sites)
+	// The first one is where visitors go back to, so the order stays.
+	form.Sites = lines(strings.Join(form.Sites, "\n"))
 
 	return nil
+}
+
+// isOrigin tells whether an address is nothing but a scheme and a host.
+func isOrigin(address *url.URL) bool {
+	return address.Host != "" && !strings.ContainsFunc(address.Host, unusual) && (address.Scheme == "http" || address.Scheme == https) &&
+		address.Path == "" && address.RawQuery == "" && address.User == nil
+}
+
+// unusual finds letters that no name of a host has. The sites go into headers, where they would mean something else.
+func unusual(letter rune) bool {
+	return (letter < '0' || letter > '9') && (letter|' ' < 'a' || letter|' ' > 'z') && !strings.ContainsRune(".-:[]", letter)
 }
 
 func checkThanks(form *store.Form) error {

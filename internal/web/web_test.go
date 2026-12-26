@@ -34,6 +34,7 @@ const (
 const (
 	keepField  = "keep"
 	formsPath  = "/forms"
+	noSite     = "Needs addresses"
 	sitesField = "sites"
 	tooMany    = "At most 50"
 )
@@ -344,12 +345,12 @@ func TestSettingsOfAForm(t *testing.T) {
 	t.Parallel()
 
 	world := start(t, nil).enter(t)
-	path := world.form(t, sitesField, "https://WWW.example.com/\nhttps://www.example.com\n", "thanks", "https://www.example.com/ok", "recipients", "a@example.org\nb@example.org",
+	path := world.form(t, sitesField, "https://WWW.example.com/\nhttps://www.example.com\nhttps://a.example\n", "thanks", "https://www.example.com/ok", "recipients", "a@example.org\nb@example.org",
 		"hook", "https://hook.example/x", "internal", "yes", "address", "yes", "uploads", "yes", "words", "casino")
 
 	saved := assert.Must(world.store.Form(t.Context(), 1))(t)
 	assert.Equal(t, "lists", [][]string{saved.Sites, saved.Recipients, saved.Words},
-		[][]string{{"https://www.example.com"}, {"a@example.org", "b@example.org"}, {"casino"}})
+		[][]string{{"https://www.example.com", "https://a.example"}, {"a@example.org", "b@example.org"}, {"casino"}})
 	assert.True(t, "switches", saved.HookInternal && saved.KeepAddress && saved.Uploads && saved.JudgeText)
 
 	page := world.get(t, path)
@@ -363,8 +364,10 @@ func TestSettingsOfAForm(t *testing.T) {
 	for _, test := range []struct{ field, value, says string }{
 		{nameField, " ", "Needs a name"},
 		{nameField, strings.Repeat("x", 81), "Needs a name"},
-		{sitesField, "www.example.com", "Needs addresses"},
-		{sitesField, "https://a.example/path", "Needs addresses"},
+		{sitesField, "www.example.com", noSite},
+		{sitesField, "https://a.example/path", noSite},
+		{sitesField, "https://a;b.example", noSite},
+		{sitesField, "https://m\u00fcnchen.example", noSite},
 		{sitesField, strings.Repeat("https://a.example\n", 1) + many("https://%d.example"), tooMany},
 		{"thanks", "https://evil.example/", "one of the sites"},
 		{"recipients", "a@example.org\r\nBcc: x", "Needs mail addresses"},

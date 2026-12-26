@@ -43,7 +43,7 @@
             <button class="button" name="do" value="done">Done</button>
             {{- end}}
             {{- if ne $filter.State "new"}}
-            <button class="button" name="do" value="new">New</button>
+            <button class="button" name="do" value="new">Not done</button>
             {{- end}}
             <button class="button" name="do" value="spam">Spam</button>
             {{- end}}
@@ -95,7 +95,7 @@
             {{- if eq .State "new"}}
             <button class="button primary" name="do" value="done">Done</button>
             {{- else}}
-            <button class="button" name="do" value="new">New</button>
+            <button class="button" name="do" value="new">Not done</button>
             {{- end}}
             <button class="button" name="do" value="spam">Spam</button>
             {{- end}}

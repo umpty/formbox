@@ -10,7 +10,7 @@ const expired = "expired"
 
 // Cleaned is what one step of cleaning did.
 type Cleaned struct {
-	// Unsent counts entries that were deleted by age before they were sent anywhere.
+	// Unsent counts entries that were deleted by age before they were sent anywhere or marked as done.
 	Unsent int64
 	// More is set when there is more to do.
 	More bool
@@ -53,7 +53,7 @@ func (s *Store) cleanable(ctx context.Context) ([]int64, error) {
 	return portion(rows)
 }
 
-// remove deletes what is too old. What never reached anybody is counted, so that it does not vanish without a word.
+// remove deletes what is too old. What nobody has seen, as far as is known, is counted, so that it does not vanish without a word.
 func (s *Store) remove(ctx context.Context, ids []int64) (unsent int64, err error) {
 	now := stamp(s.options.Now())
 
@@ -61,7 +61,8 @@ func (s *Store) remove(ctx context.Context, ids []int64) (unsent int64, err erro
 		for _, id := range ids {
 			result, failure := transaction.ExecContext(ctx, `INSERT INTO refusals (form_id, reason, count, last_at)
 				SELECT e.form_id, ?1, 1, ?2 FROM entries e JOIN forms f ON f.id = e.form_id AND f.deleted = 0
-				WHERE e.id = ?3 AND EXISTS (SELECT 1 FROM deliveries WHERE entry_id = e.id AND state <> 'sent')
+				WHERE e.id = ?3 AND (EXISTS (SELECT 1 FROM deliveries WHERE entry_id = e.id AND state <> 'sent')
+					OR e.state = 'new' AND NOT EXISTS (SELECT 1 FROM deliveries WHERE entry_id = e.id AND state = 'sent'))
 				ON CONFLICT DO UPDATE SET count = count + 1, last_at = excluded.last_at`, expired, now, id)
 			if failure != nil {
 				return wrap("clean", failure)
