@@ -1,0 +1,496 @@
+// Package post takes what people send with a form, and answers when it is stored.
+package post
+
+import (
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"html/template"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/umpty/formbox/internal/door"
+	"github.com/umpty/formbox/internal/form"
+	"github.com/umpty/formbox/internal/share"
+	"github.com/umpty/formbox/internal/spam"
+	"github.com/umpty/formbox/internal/store"
+	"github.com/umpty/formbox/internal/visitor"
+)
+
+// Prefix is the start of the path of every form.
+const Prefix = "/f/"
+
+const (
+	sentPath   = "/sent"
+	flushTime  = 5 * time.Second
+	restTime   = time.Second
+	retryAfter = "60"
+	mostFields = 200
+	mostFiles  = 20
+	// TextBytes is the largest text of one entry, with the names of the fields.
+	TextBytes = 256 << 10
+	// encoded is how much larger a text gets on its way: three bytes for each one.
+	encoded = 3
+)
+
+// The fields that are for formbox and not for the owner.
+const (
+	// TrapField is hidden from people. Programs fill it in.
+	TrapField = "_website"
+	// NextField is where the visitor goes afterwards.
+	NextField = "_next"
+	// LanguageField is the language of the answer.
+	LanguageField = "_lang"
+	otherTrap     = "_gotcha"
+)
+
+// The reasons to refuse an entry, as the pages of the owner show them.
+const (
+	TooLarge   = "too large"
+	TooMany    = "too many at once"
+	TooFast    = "too many per minute"
+	Alone      = "too many from one visitor"
+	Full       = "storage full"
+	Part       = "part of the storage full"
+	Incomplete = "cut off"
+	Damaged    = "not a form"
+	Files      = "files, which this form does not take"
+	ManyFiles  = "too many files"
+	Broken     = "not stored"
+)
+
+//go:embed pages/*.html
+var pages embed.FS
+
+// Limits say how much is accepted.
+type Limits struct {
+	// Upload is the largest size of all files of an entry.
+	Upload int64
+	// Rate is how many entries a form takes per minute in the long run, before they are suspected.
+	Rate int
+	// Share divides the memory and the places among the forms.
+	Share share.Limits
+}
+
+// Store is what is needed of the storage.
+type Store interface {
+	FormByKey(ctx context.Context, key string) (store.Form, error)
+	Add(arrival *store.Arrival) (string, error)
+	Refuse(ctx context.Context, formID int64, reason string, count int64) error
+}
+
+// Post is the public side of the server.
+type Post struct {
+	store  Store
+	limits *Limits
+	public string
+	tokens string
+	style  string
+	texts  map[string]words
+	log    *slog.Logger
+	now    func() time.Time
+
+	pages  *template.Template
+	room   *share.Room
+	shares *shares
+	// blind is set when entries come through a proxy that does not say from whom.
+	blind atomic.Bool
+
+	mutex   sync.Mutex
+	refused map[refusal]int64
+}
+
+type refusal struct {
+	form   int64
+	reason string
+}
+
+// Options are what is needed besides the storage.
+type Options struct {
+	Limits Limits
+	// Public is the address of the server, and Tokens and Style the paths of the stylesheets for the answers.
+	Public string
+	Tokens string
+	Style  string
+	Log    *slog.Logger
+	Now    func() time.Time
+}
+
+// New prepares the public side.
+func New(storage Store, options *Options) (*Post, error) {
+	parsed, err := template.New("").ParseFS(pages, "pages/*.html")
+	if err != nil {
+		return nil, fmt.Errorf("pages: %w", err)
+	}
+
+	texts, err := languages()
+	if err != nil {
+		return nil, err
+	}
+
+	return &Post{
+		store: storage, limits: &options.Limits, public: options.Public, tokens: options.Tokens, style: options.Style, texts: texts, log: options.Log, now: options.Now, pages: parsed,
+		room: share.New(options.Limits.Share), shares: newShares(options.Limits.Rate, options.Now), refused: map[refusal]int64{},
+	}, nil
+}
+
+// Blind tells whether entries came through a proxy that does not say from whom.
+func (p *Post) Blind() bool { return p.blind.Load() }
+
+// Run writes down what was refused, every few seconds and at the end.
+// An attacker could otherwise cause a write to the disk with every request.
+func (p *Post) Run(ctx context.Context) {
+	ticker := time.NewTicker(flushTime)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			p.flush(ctx)
+		case <-ctx.Done():
+			p.flush(context.WithoutCancel(ctx))
+
+			return
+		}
+	}
+}
+
+func (p *Post) flush(ctx context.Context) {
+	p.mutex.Lock()
+	refused := p.refused
+	p.refused = map[refusal]int64{}
+	p.mutex.Unlock()
+
+	for one, count := range refused {
+		p.log.Warn("entries were refused", "form", one.form, "reason", one.reason, "count", count)
+
+		if err := p.store.Refuse(ctx, one.form, one.reason, count); err != nil {
+			p.log.Error("refusals are not written down", "form", one.form, "reason", one.reason, "error", err)
+			p.count(one, count)
+		}
+	}
+}
+
+func (p *Post) count(one refusal, count int64) {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+
+	p.refused[one] += count
+}
+
+// visit is one request to a form.
+type visit struct {
+	writer  http.ResponseWriter
+	request *http.Request
+	form    *store.Form
+	visitor visitor.Visitor
+	origin  string
+	filled  *form.Form
+	next    string
+	said    string
+}
+
+// ServeHTTP takes one entry, or shows that one was taken.
+func (p *Post) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	header := writer.Header()
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Referrer-Policy", "no-referrer")
+	header.Set("Cache-Control", "no-store")
+	header.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+
+	key, rest, _ := strings.Cut(strings.TrimPrefix(request.URL.Path, Prefix), "/")
+	visit := &visit{writer: writer, request: request, visitor: visitor.Of(request), origin: origin(request)}
+
+	found, err := p.store.FormByKey(request.Context(), key)
+
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		hurry(writer)
+		p.answer(visit, http.StatusNotFound, sayMissing)
+
+		return
+	case err != nil:
+		p.log.Error("a form is not found", "error", err)
+		hurry(writer)
+		p.answer(visit, http.StatusServiceUnavailable, sayLater)
+
+		return
+	}
+
+	visit.form = &found
+	p.allow(visit)
+
+	switch {
+	case rest == "" && request.Method == http.MethodPost:
+		p.take(visit) //nolint:contextcheck // the visit holds the request with its context
+	case "/"+rest == sentPath && request.Method == http.MethodGet:
+		p.answer(visit, http.StatusOK, saySent)
+	case rest == "":
+		hurry(writer)
+		header.Set("Allow", http.MethodPost)
+		p.answer(visit, http.StatusMethodNotAllowed, sayMissing)
+	default:
+		hurry(writer)
+		p.answer(visit, http.StatusNotFound, sayMissing)
+	}
+}
+
+// allow lets a script on one of the sites of the form read the answer.
+func (p *Post) allow(visit *visit) {
+	header := visit.writer.Header()
+	header.Add("Vary", "Origin")
+
+	if visit.origin != "" && p.isHome(visit) {
+		header.Set("Access-Control-Allow-Origin", visit.origin)
+	}
+}
+
+// isHome tells whether an entry comes from a site of the form. The page that gives an entry back counts too.
+func (p *Post) isHome(visit *visit) bool {
+	return len(visit.form.Sites) == 0 || visit.origin == p.public || slices.Contains(visit.form.Sites, visit.origin)
+}
+
+// origin returns the site that a request says it comes from. Some browsers hide it.
+func origin(request *http.Request) string {
+	for _, text := range []string{request.Header.Get("Origin"), request.Header.Get("Referer")} {
+		if parsed, err := url.Parse(text); err == nil && parsed.Host != "" && (parsed.Scheme == "https" || parsed.Scheme == "http") {
+			return parsed.Scheme + "://" + strings.ToLower(parsed.Host)
+		}
+	}
+
+	return ""
+}
+
+func (p *Post) take(visit *visit) {
+	if visit.visitor.Shared {
+		p.blind.Store(true)
+	} else {
+		leave, entered := p.shares.enter(visit.form.ID, visit.visitor.Network)
+		if !entered {
+			p.refuse(visit, Alone)
+
+			return
+		}
+
+		defer leave()
+	}
+
+	body, leave, problem := p.read(visit)
+	defer leave()
+
+	if problem != "" {
+		p.refuse(visit, problem)
+
+		return
+	}
+
+	filled, err := form.Read(visit.request.Header.Get("Content-Type"), body, form.Limits{Text: TextBytes, Fields: mostFields, Files: mostFiles})
+	if err != nil {
+		p.refuse(visit, reasonOf(err))
+
+		return
+	}
+
+	visit.filled = filled
+	visit.next, visit.said = filled.Take(NextField), filled.Take(LanguageField)
+	trap := filled.Take(TrapField) + filled.Take(otherTrap)
+
+	switch {
+	case len(filled.Files) > 0 && !visit.form.Uploads:
+		p.refuse(visit, Files)
+	case filled.Empty():
+		p.answer(visit, http.StatusUnprocessableEntity, sayEmpty)
+	default:
+		p.keep(visit, trap != "")
+	}
+}
+
+func reasonOf(err error) string {
+	switch {
+	case errors.Is(err, form.ErrText), errors.Is(err, form.ErrFields):
+		return TooLarge
+	case errors.Is(err, form.ErrFiles):
+		return ManyFiles
+	default:
+		return Damaged
+	}
+}
+
+// read takes the body, which has to share the memory with others.
+func (p *Post) read(visit *visit) (body []byte, leave func(), problem string) {
+	nothing := func() {}
+
+	limit := int64(TextBytes) * encoded
+	if visit.form.Uploads {
+		limit += p.limits.Upload
+	}
+
+	if visit.request.ContentLength > limit {
+		return nil, nothing, TooLarge
+	}
+
+	place, err := p.room.Enter(visit.writer, visit.form.ID, 0)
+	if err != nil {
+		return nil, nothing, p.unread(err, Broken)
+	}
+
+	door.Claim(visit.request.Context())
+
+	body, err = place.Read(http.MaxBytesReader(visit.writer, visit.request.Body, limit), visit.request.ContentLength, limit)
+	if err != nil {
+		return nil, place.Leave, p.unread(err, Incomplete)
+	}
+
+	return body, place.Leave, ""
+}
+
+func (p *Post) unread(err error, otherwise string) string {
+	if _, large := errors.AsType[*http.MaxBytesError](err); large {
+		return TooLarge
+	}
+
+	if errors.Is(err, share.ErrBusy) {
+		return TooMany
+	}
+
+	if otherwise == Broken {
+		p.log.Error("an entry is not read", "error", err)
+	}
+
+	return otherwise
+}
+
+func (p *Post) keep(visit *visit, trapped bool) {
+	network := visit.visitor.Network
+	if visit.visitor.Shared {
+		network = ""
+	}
+
+	pace, problem := p.shares.spend(visit.form.ID, network)
+	if problem != "" {
+		p.refuse(visit, problem)
+
+		return
+	}
+
+	_, err := p.store.Add(p.arrival(visit, p.judge(visit, trapped, pace == fast)))
+
+	switch {
+	case errors.Is(err, store.ErrPart):
+		p.refuse(visit, Part)
+	case errors.Is(err, store.ErrFull):
+		p.refuse(visit, Full)
+	case err != nil:
+		p.log.Error("an entry is not stored", "form", visit.form.ID, "error", err)
+		p.refuse(visit, Broken)
+	default:
+		p.thank(visit)
+	}
+}
+
+func (p *Post) arrival(visit *visit, clues []spam.Clue) *store.Arrival {
+	title, excerpt := visit.filled.Summary()
+	arrival := &store.Arrival{
+		Form: visit.form, ReceivedAt: p.now(), Fields: visit.filled.Fields, Files: visit.filled.Files, Title: title, Excerpt: excerpt,
+		Clues: clues, Suspected: spam.Sum(clues) >= spam.Enough, Site: visit.origin, Digest: digest(visit.filled),
+	}
+
+	if visit.form.KeepAddress && !visit.visitor.Shared {
+		arrival.Address = visit.visitor.Address
+	}
+
+	return arrival
+}
+
+func (p *Post) judge(visit *visit, trapped, hurried bool) []spam.Clue {
+	var clues []spam.Clue
+
+	for _, one := range []struct {
+		holds bool
+		kind  string
+	}{
+		{trapped, spam.Trap},
+		{visit.origin != "" && !p.isHome(visit), spam.Elsewhere},
+		{hurried, spam.Flood},
+	} {
+		if one.holds {
+			clues = append(clues, spam.Certain(one.kind))
+		}
+	}
+
+	header := visit.request.Header
+
+	return append(clues, spam.Judge(&spam.Message{
+		Fields: visit.filled.Fields, Words: visit.form.Words, Text: visit.form.JudgeText,
+		Browser: &spam.Browser{Origin: visit.origin, Language: header.Get("Accept-Language"), Agent: header.Get("User-Agent")},
+	})...)
+}
+
+// digest is the same for the same content. Every part has its length in front, so that no two contents look alike.
+func digest(filled *form.Form) []byte {
+	sum := sha256.New()
+
+	add := func(parts ...string) {
+		for _, part := range parts {
+			var length [8]byte
+
+			binary.BigEndian.PutUint64(length[:], uint64(len(part)))
+			sum.Write(length[:])
+			sum.Write([]byte(part))
+		}
+	}
+
+	for _, field := range filled.Fields {
+		add("field", field.Name, field.Value)
+	}
+
+	for _, file := range filled.Files {
+		add("file", file.Field, file.Name, file.Type, string(file.Content))
+	}
+
+	return sum.Sum(nil)
+}
+
+func (p *Post) refuse(visit *visit, reason string) {
+	p.count(refusal{visit.form.ID, reason}, 1)
+	hurry(visit.writer)
+	door.Unclaim(visit.request.Context())
+
+	status, say := http.StatusServiceUnavailable, sayLater
+
+	switch reason {
+	case TooLarge, ManyFiles:
+		status, say = http.StatusRequestEntityTooLarge, sayLarge
+	case TooFast, Alone, TooMany:
+		status, say = http.StatusTooManyRequests, sayBusy
+	case Incomplete:
+		status = http.StatusBadRequest
+	case Damaged:
+		status, say = http.StatusBadRequest, sayDamaged
+	case Files:
+		status, say = http.StatusUnprocessableEntity, sayFiles
+	default:
+	}
+
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		visit.writer.Header().Set("Retry-After", retryAfter)
+	}
+
+	p.answer(visit, status, say)
+}
+
+// hurry leaves little time for a body that nobody wants. The HTTP server reads it after the answer.
+func hurry(writer http.ResponseWriter) {
+	if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(restTime)); err != nil {
+		writer.Header().Set("Connection", "close")
+	}
+}

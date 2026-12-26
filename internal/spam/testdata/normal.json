@@ -1,0 +1,20 @@
+[
+  ["name", "Ann Lee", "message", "Hello, is the lamp from your shop still for sale? I could pay cash and pick it up on Friday. What is your best price?"],
+  ["name", "Bob", "message", "I transferred the money for invoice 20260114 yesterday, 1.250,00 EUR. Could you check your account and send me a receipt? Thank you."],
+  ["name", "Lisa", "message", "The link in your newsletter does not work: https://www.example.com/spring. I get an error. Can you send me the right one?"],
+  ["name", "Tom", "message", "Our site https://example.org needs a new design. You can see what we like at https://example.net. What would that cost?"],
+  ["name", "WILLEM DE JONG", "message", "PLEASE CALL ME BACK ABOUT THE DELIVERY OF MY ORDER, IT WAS PROMISED FOR MONDAY AND NOBODY CAME"],
+  ["name", "Eva", "message", "Ok"],
+  ["name", "Jan", "bericht", "Goedemiddag, ik wil graag een offerte voor het schilderen van drie kozijnen. Kunt u volgende week langskomen? Mijn nummer is 06-12345678."],
+  ["name", "Sanne", "bericht", "Is de workshop van zaterdag gratis voor kinderen? En kan ik nog twee plekken reserveren?"],
+  ["name", "Jürgen", "nachricht", "Guten Tag, ich hätte gern ein Angebot für 200 Flyer. Wie hoch ist der Preis inklusive Versand? Ich kann sofort bezahlen."],
+  ["name", "Chloé", "message", "Bonjour, je n'ai pas reçu ma commande n° 4512. Pouvez-vous me rembourser sur mon compte ? Merci d'avance."],
+  ["name", "José", "mensaje", "Hola, ¿tienen habitaciones libres del 3 al 6 de agosto? ¿Cuál es el precio con desayuno?"],
+  ["name", "Giulia", "messaggio", "Buongiorno, vorrei prenotare un tavolo per quattro persone sabato sera. Si paga con carta di credito?"],
+  ["name", "João", "mensagem", "Bom dia, gostaria de saber se ainda há vagas para o curso e se posso pagar em duas vezes."],
+  ["name", "Michał", "wiadomosc", "Dzień dobry, czy można zwrócić zakupiony towar? Nie mam już paragonu, ale zapłaciłem kartą."],
+  ["name", "Анна", "message", "Здравствуйте, подскажите, пожалуйста, сколько стоит доставка?"],
+  ["name", "李华", "message", "你好，请问你们周六开门吗？我想预订两个人的位子。"],
+  ["name", "MacDonald", "company", "McKinnonSmith", "message", "Can I return a jacket that I bought last week?"],
+  ["name", "Ann", "website", "https://ann.example.com", "portfolio", "www.example.com/ann", "message", "I would like to apply for the job as a carpenter."]
+]

@@ -1,0 +1,83 @@
+:root {
+  color-scheme: light dark;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  --size-control: 40px;
+  --size-touch: 48px;
+  --size-target: 24px;
+  --size-bar: 56px;
+  --size-mark: 24px;
+  --size-tick: 18px;
+
+  --text-small: 0.875rem;
+  --text-body: 1rem;
+  --text-title: 1.2rem;
+  --text-page: 1.5rem;
+  --line-body: 1.5;
+  --line-title: 1.2;
+  --weight-body: 400;
+  --weight-strong: 600;
+
+  --font-text: system-ui, sans-serif;
+  --font-code: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", "Liberation Mono", monospace;
+
+  --color-background: oklch(97.4% 0.008 307);
+  --color-surface: oklch(99.4% 0.003 307);
+  --color-text: oklch(22% 0.025 305);
+  --color-muted: oklch(47% 0.025 305);
+  --color-rule: oklch(88% 0.015 306);
+  --color-border: oklch(58% 0.03 305);
+  --color-accent: oklch(45% 0.17 305);
+  --color-accent-strong: oklch(37% 0.15 305);
+  --color-on-accent: oklch(98.6% 0.005 307);
+  --color-focus: oklch(45% 0.17 305);
+  --color-selected: oklch(91% 0.05 307);
+  --color-danger: oklch(48% 0.19 27);
+  --color-warning: oklch(46% 0.1 65);
+  --color-success: oklch(43% 0.11 150);
+
+  --border: 1px;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+
+  --focus-ring: 2px solid var(--color-focus);
+  --focus-offset: 2px;
+
+  --layer-content: 0;
+  --layer-sticky: 10;
+
+  --width-page: 1280px;
+  --width-form: 38rem;
+  --width-narrow: 22rem;
+  --width-answer: 40rem;
+  --width-pile: 24rem;
+
+  --time-short: 120ms;
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-background: oklch(17.5% 0.018 305);
+    --color-surface: oklch(22% 0.022 305);
+    --color-text: oklch(93% 0.012 307);
+    --color-muted: oklch(74% 0.025 306);
+    --color-rule: oklch(33% 0.028 305);
+    --color-border: oklch(59% 0.03 305);
+    --color-accent: oklch(81% 0.12 308);
+    --color-accent-strong: oklch(87% 0.09 308);
+    --color-on-accent: oklch(17.5% 0.018 305);
+    --color-focus: oklch(81% 0.12 308);
+    --color-selected: oklch(32% 0.07 306);
+    --color-danger: oklch(76% 0.14 25);
+    --color-warning: oklch(82% 0.11 80);
+    --color-success: oklch(79% 0.12 150);
+  }
+}

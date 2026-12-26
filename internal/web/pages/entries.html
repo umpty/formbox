@@ -1,0 +1,156 @@
+{{define "content"}}
+{{- $data := .Data}}
+{{- $filter := .Data.Filter}}
+      <div class="desk{{if .Data.Entry}} open{{end}}">
+        <div class="pile">
+          {{if .Data.Entry}}<h2>Entries</h2>{{else}}<h1>Entries</h1>{{end}}
+          {{- if .Data.None}}
+          <p>No forms yet.</p>
+          <div class="actions"><a class="button primary" href="/forms/new">New form</a></div>
+          {{- else}}
+          <form class="find" method="get" action="/">
+            <div class="field">
+              <label for="form">Form</label>
+              <select id="form" name="form">
+                <option value="">All</option>
+                {{- range .Data.Forms}}
+                <option value="{{.ID}}"{{if eq .ID $filter.Form}} selected{{end}}>{{plain .Name}}</option>
+                {{- end}}
+              </select>
+            </div>
+            <div class="field">
+              <label for="q">Contains</label>
+              <input id="q" name="q" type="search" maxlength="200" autocomplete="off" spellcheck="false" value="{{$filter.Text}}">
+            </div>
+            <input type="hidden" name="state" value="{{$filter.State}}">
+            <button class="button">Show</button>
+          </form>
+          <nav class="states" aria-label="State">
+            {{- range .Data.States}}
+            <a href="{{.Address}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}} <span class="muted">{{.Count}}</span></a>
+            {{- end}}
+          </nav>
+          {{- if .Data.Lines}}
+          <form id="bulk" class="actions" method="post" action="/entries">
+            <input type="hidden" name="form" value="{{$filter.Form}}">
+            <input type="hidden" name="state" value="{{$filter.State}}">
+            <input type="hidden" name="q" value="{{$filter.Text}}">
+            <div class="check" data-pick-all hidden><input id="pick-all" type="checkbox"><label for="pick-all">All on this page</label></div>
+            {{- if eq $filter.State "suspected"}}
+            <button class="button" name="do" value="good">No spam</button>
+            {{- else}}
+            {{- if ne $filter.State "done"}}
+            <button class="button" name="do" value="done">Done</button>
+            {{- end}}
+            {{- if ne $filter.State "new"}}
+            <button class="button" name="do" value="new">New</button>
+            {{- end}}
+            <button class="button" name="do" value="spam">Spam</button>
+            {{- end}}
+            <button class="button danger" name="do" value="delete">Delete</button>
+          </form>
+          <ul class="lines">
+            {{- range .Data.Lines}}
+            <li>
+              <label class="tick"><input form="bulk" type="checkbox" name="uid" value="{{.UID}}" aria-label="{{if .Title}}{{plain .Title}}{{else}}{{clock .ReceivedAt}}{{end}}"></label>
+              <a class="line" href="{{.Address}}"{{if .Current}} aria-current="true"{{end}}>
+                <span class="who">{{with .Title}}{{plain .}}{{else}}No name{{end}}</span>
+                <span class="rest">{{plain .Excerpt}}</span>
+                <span class="from">{{plain .FormName}}{{if .Files}}, {{.Files}} {{if eq .Files 1}}file{{else}}files{{end}}{{end}}
+                  {{- if .Failed}}, <span class="bad">not sent</span>{{else if .Waiting}}, <span class="wait">waiting</span>{{end}}
+                  {{- if and (eq $filter.State "all") (ne .State "new")}}, {{.State}}{{end}}</span>
+                <span class="when">{{template "time" .ReceivedAt}}</span>
+              </a>
+            </li>
+            {{- end}}
+          </ul>
+          <div class="actions">
+            {{- with .Data.Older}}
+            <a class="button" href="{{.}}">Older</a>
+            {{- end}}
+            {{- range .Data.Exports}}
+            <a class="button" href="{{.Address}}">Export as {{.Label}}</a>
+            {{- end}}
+            <button class="button danger" form="bulk" name="all" value="yes" formaction="/entries?do=delete">Delete all found</button>
+          </div>
+          {{- else}}
+          <p>Nothing here.</p>
+          {{- end}}
+          {{- end}}
+        </div>
+        {{- with .Data.Entry}}
+        <article class="sheet">
+          <div class="head">
+            <h1>{{with .Title}}{{plain .}}{{else}}Entry{{end}}</h1>
+            <a class="button quiet" href="{{.Close}}">Close</a>
+          </div>
+          <form class="actions" method="post" action="/entries">
+            <input type="hidden" name="uid" value="{{.UID}}">
+            <input type="hidden" name="form" value="{{$filter.Form}}">
+            <input type="hidden" name="state" value="{{$filter.State}}">
+            <input type="hidden" name="q" value="{{$filter.Text}}">
+            {{- if eq .State "suspected"}}
+            <button class="button primary" name="do" value="good">No spam</button>
+            {{- else}}
+            {{- if eq .State "new"}}
+            <button class="button primary" name="do" value="done">Done</button>
+            {{- else}}
+            <button class="button" name="do" value="new">New</button>
+            {{- end}}
+            <button class="button" name="do" value="spam">Spam</button>
+            {{- end}}
+            <button class="button danger" name="do" value="delete">Delete</button>
+          </form>
+          {{- if and (eq .State "suspected") .Clues}}
+          <section>
+            <h2>Suspected</h2>
+            <ul class="plain">
+              {{- range .Clues}}
+              <li>{{.Kind}}</li>
+              {{- end}}
+            </ul>
+          </section>
+          {{- end}}
+          <dl class="filled">
+            {{- range .Fields}}
+            <div><dt>{{template "spans" (spans .Name)}}</dt><dd>{{template "spans" (value .Value)}}</dd></div>
+            {{- end}}
+            {{- $uid := .UID}}
+            {{- range .Attached}}
+            <div><dt>{{template "spans" (spans .Field)}}</dt><dd><a href="/entries/{{$uid}}/files/{{.Position}}" download>{{with .Name}}{{plain .}}{{else}}File{{end}}</a> <span class="muted">{{size .Size}}</span></dd></div>
+            {{- end}}
+          </dl>
+          <dl class="facts">
+            <dt>Form</dt><dd><a href="/forms/{{.FormID}}">{{plain .FormName}}</a></dd>
+            <dt>Received</dt><dd>{{template "time" .ReceivedAt}}{{if gt .Copies 1}}, {{.Copies}} times{{end}}</dd>
+            {{- with .Site}}
+            <dt>Site</dt><dd>{{plain .}}</dd>
+            {{- end}}
+            {{- with .Address}}
+            <dt>Address</dt><dd>{{plain .}}</dd>
+            {{- end}}
+            {{- with .Goes}}
+            <dt>Deleted</dt><dd>{{.}}</dd>
+            {{- end}}
+          </dl>
+          {{- if .Deliveries}}
+          <section>
+            <h2>Sent to</h2>
+            <ul class="plain">
+              {{- range .Deliveries}}
+              <li>{{if eq .Kind "mail"}}{{plain .Target}}{{else}}Webhook{{end}}:
+                {{- if eq .State "sent"}} <span class="good">sent</span> {{template "time" .LastAt}}
+                {{- else if eq .State "failed"}} <span class="bad">given up after {{.Attempts}} attempts</span>. {{plain .Error}}
+                {{- else if .Attempts}} <span class="wait">waiting, next {{template "time" .NextAt}}</span>. {{plain .Error}}
+                {{- else}} <span class="wait">on its way</span>{{end}}</li>
+              {{- end}}
+            </ul>
+            {{- if or .Failed .Waiting}}
+            <form method="post" action="/entries/{{.UID}}/retry"><button class="button">Try again now</button></form>
+            {{- end}}
+          </section>
+          {{- end}}
+        </article>
+        {{- end}}
+      </div>
+{{end}}

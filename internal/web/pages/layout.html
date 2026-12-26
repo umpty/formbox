@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{plain .Title}} - formbox</title>
+    <link rel="icon" href="{{asset "logo.svg"}}">
+    <link rel="stylesheet" href="{{asset "tokens.css"}}">
+    <link rel="stylesheet" href="{{asset "style.css"}}">
+    <script src="{{asset "app.js"}}" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="bar">
+      <div class="bar-inside">
+        <a class="brand" href="/"><img src="{{asset "logo.svg"}}" alt="" width="24" height="24">formbox</a>
+        {{- if .Section}}
+        <nav aria-label="Main">
+          <a href="/"{{if eq .Section "entries"}} aria-current="page"{{end}}>Entries</a>
+          <a href="/forms"{{if eq .Section "forms"}} aria-current="page"{{end}}>Forms</a>
+          <a href="/settings"{{if eq .Section "settings"}} aria-current="page"{{end}}>Settings</a>
+        </nav>
+        <form method="post" action="/logout"><button class="button quiet">Sign out</button></form>
+        {{- end}}
+      </div>
+    </header>
+    <main id="content"{{if not .Section}} class="narrow"{{end}}>
+      {{- if .Full}}
+      <p class="notice error" role="alert">Storage full, entries are refused</p>
+      {{- end}}
+      {{- range .Trouble}}
+      <form class="notice error trouble" method="post" action="/retry">
+        <input type="hidden" name="kind" value="{{.Kind}}">
+        <p role="alert"><strong>{{if eq .Kind "mail"}}Mail does not arrive{{else}}Webhooks do not arrive{{end}}</strong>:
+          {{if .Waiting}}{{.Waiting}} waiting{{end}}{{if and .Waiting .Failed}}, {{end}}{{if .Failed}}{{.Failed}} given up{{end}}. {{plain .Error}}</p>
+        <button class="button">Try again now</button>
+      </form>
+      {{- end}}
+{{template "content" .}}
+    </main>
+  </body>
+</html>
+{{- define "spans"}}{{range .}}{{if .Marked}}<b class="mark">{{.Text}}</b>{{else}}{{.Text}}{{end}}{{end}}{{end}}
+{{- define "time"}}<time datetime="{{machine .}}">{{clock .}}</time>{{end}}

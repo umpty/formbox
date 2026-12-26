@@ -1,0 +1,6 @@
+[default.extend-words]
+SMPT = "SMPT"
+caf = "caf"
+
+[files]
+extend-exclude = ["internal/post/texts.json", "internal/spam/testdata/"]

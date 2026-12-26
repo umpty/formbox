@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="{{.Language}}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>{{.Title}}</title>
+    <link rel="stylesheet" href="{{.Tokens}}">
+    <link rel="stylesheet" href="{{.Style}}">
+  </head>
+  <body class="answer">
+    <main>
+      <h1>{{.Title}}</h1>
+      {{- if .Fields}}
+      <form method="post" action="{{.Action}}" accept-charset="utf-8">
+        <h2>{{.Text.Yours}}</h2>
+        {{- range $index, $field := .Fields}}
+        <div class="field">
+          <label for="f{{$index}}">{{$field.Label}}</label>
+          {{- if $field.Long}}
+          <textarea id="f{{$index}}" name="{{$field.Name}}" rows="8">
+{{$field.Value}}</textarea>
+          {{- else}}
+          <input id="f{{$index}}" name="{{$field.Name}}" value="{{$field.Value}}">
+          {{- end}}
+        </div>
+        {{- end}}
+        {{- range .Hidden}}
+        <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+        {{- end}}
+        {{- if .Files}}
+        <p>{{.Text.Choose}}</p>
+        {{- end}}
+        <button class="button primary">{{.Text.Again}}</button>
+      </form>
+      {{- end}}
+      {{- if .Site}}
+      <p><a href="{{.Site}}">{{.Text.Back}} {{.SiteName}}</a></p>
+      {{- end}}
+    </main>
+  </body>
+</html>
