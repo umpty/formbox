@@ -1,0 +1,132 @@
+{{define "content"}}
+{{- $new := not .Data.Form.ID}}
+      <div class="head">
+        <h1>{{plain .Title}}</h1>
+        {{- if not $new}}
+        <a class="button" href="/?form={{.Data.Form.ID}}">Entries</a>
+        {{- end}}
+      </div>
+      {{- if .Data.Saved}}
+      <p class="good" role="status">Saved</p>
+      {{- end}}
+      {{- if not $new}}
+      {{- with .Data.State.Refused}}
+      <section id="refused">
+        <h2>Refused</h2>
+        <table>
+          <thead><tr><th>Reason</th><th class="number">Count</th><th>Last</th></tr></thead>
+          <tbody>
+            {{- range .}}
+            <tr><td class="bad">{{if eq .Reason "expired"}}deleted by age before it was sent or done{{else}}{{.Reason}}{{end}}</td><td class="number" data-label="Count">{{.Count}}</td><td>{{template "time" .LastAt}}</td></tr>
+            {{- end}}
+          </tbody>
+        </table>
+        <form method="post" action="/forms/{{$.Data.Form.ID}}/refused"><button class="button">Clear counts</button></form>
+      </section>
+      {{- end}}
+      <section>
+        <div class="head">
+          <h2>For your page</h2>
+          <button class="button" type="button" data-copy="snippet" hidden>Copy</button>
+        </div>
+        <pre class="snippet" id="snippet" tabindex="0">{{.Data.Snippet}}</pre>
+      </section>
+      {{- end}}
+      <section>
+        <form class="form" method="post" action="{{if $new}}/forms{{else}}/forms/{{.Data.Form.ID}}{{end}}">
+          <fieldset>
+            <legend>Form</legend>
+            <div class="field">
+              <label for="name">Name</label>
+              <input id="name" name="name" maxlength="80" autocomplete="off" required value="{{.Data.Form.Name}}" {{if eq .Data.Field "name"}}aria-describedby="name-error" aria-invalid="true"{{end}}>
+              {{- if eq .Data.Field "name"}}
+              <p class="error" id="name-error" role="alert">{{.Data.Error}}</p>
+              {{- end}}
+            </div>
+            <div class="field">
+              <label for="sites">Sites</label>
+              <textarea id="sites" name="sites" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="sites-rule{{if eq .Data.Field "sites"}} sites-error{{end}}"{{if eq .Data.Field "sites"}} aria-invalid="true"{{end}}>
+{{join .Data.Form.Sites "\n"}}</textarea>
+              <small id="sites-rule">One per line, such as https://www.example.com. Entries from elsewhere are suspected</small>
+              {{- if eq .Data.Field "sites"}}
+              <p class="error" id="sites-error" role="alert">{{.Data.Error}}</p>
+              {{- end}}
+            </div>
+            <div class="field">
+              <label for="thanks">Page after sending</label>
+              <input id="thanks" name="thanks" type="url" autocomplete="off" spellcheck="false" value="{{.Data.Form.Thanks}}" {{if eq .Data.Field "thanks"}}aria-describedby="thanks-error" aria-invalid="true"{{end}}>
+              {{- if eq .Data.Field "thanks"}}
+              <p class="error" id="thanks-error" role="alert">{{.Data.Error}}</p>
+              {{- end}}
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Send entries to</legend>
+            <div class="field">
+              <label for="recipients">Mail addresses</label>
+              <textarea id="recipients" name="recipients" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="recipients-rule{{if eq .Data.Field "recipients"}} recipients-error{{end}}"{{if eq .Data.Field "recipients"}} aria-invalid="true"{{end}}>
+{{join .Data.Form.Recipients "\n"}}</textarea>
+              <small id="recipients-rule">One per line{{if .Data.NoMail}}. No mail server is set{{end}}</small>
+              {{- if eq .Data.Field "recipients"}}
+              <p class="error" id="recipients-error" role="alert">{{.Data.Error}}</p>
+              {{- end}}
+            </div>
+            <div class="field">
+              <label for="hook">Webhook</label>
+              <input id="hook" name="hook" type="url" autocomplete="off" spellcheck="false" value="{{.Data.Form.Hook}}" {{if eq .Data.Field "hook"}}aria-describedby="hook-error" aria-invalid="true"{{end}}>
+              {{- if eq .Data.Field "hook"}}
+              <p class="error" id="hook-error" role="alert">{{.Data.Error}}</p>
+              {{- end}}
+            </div>
+            <div class="check"><input id="internal" name="internal" type="checkbox" value="yes"{{if .Data.Form.HookInternal}} checked{{end}}><label for="internal">Webhook may be in the internal network</label></div>
+          </fieldset>
+          <fieldset>
+            <legend>Keep</legend>
+            <div class="field">
+              <label for="keep">Entries</label>
+              <select id="keep" name="keep">
+                {{- range .Data.Choices}}
+                <option value="{{.Days}}"{{if eq .Days $.Data.Form.KeepDays}} selected{{end}}>{{.Label}}</option>
+                {{- end}}
+              </select>
+              {{- if eq .Data.Field "keep"}}
+              <p class="error" id="keep-error" role="alert">{{.Data.Error}}</p>
+              {{- end}}
+            </div>
+            <div class="check"><input id="address" name="address" type="checkbox" value="yes"{{if .Data.Form.KeepAddress}} checked{{end}}><label for="address">Network addresses of visitors</label></div>
+            <div class="check"><input id="uploads" name="uploads" type="checkbox" value="yes"{{if .Data.Form.Uploads}} checked{{end}}><label for="uploads">Files</label></div>
+          </fieldset>
+          <fieldset>
+            <legend>Suspect</legend>
+            <div class="check"><input id="judge" name="judge" type="checkbox" value="yes"{{if .Data.Form.JudgeText}} checked{{end}}><label for="judge">Text that reads like advertising</label></div>
+            <div class="field">
+              <label for="words">These words</label>
+              <textarea id="words" name="words" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="words-rule{{if eq .Data.Field "words"}} words-error{{end}}"{{if eq .Data.Field "words"}} aria-invalid="true"{{end}}>
+{{join .Data.Form.Words "\n"}}</textarea>
+              <small id="words-rule">One per line</small>
+              {{- if eq .Data.Field "words"}}
+              <p class="error" id="words-error" role="alert">{{.Data.Error}}</p>
+              {{- end}}
+            </div>
+          </fieldset>
+          <div class="actions">
+            <button class="button primary">{{if $new}}Create{{else}}Save{{end}}</button>
+            {{- if not $new}}
+            <a class="button danger" href="/forms/{{.Data.Form.ID}}/delete">Delete</a>
+            {{- end}}
+          </div>
+        </form>
+      </section>
+      {{- if and (not $new) .Data.State.Hook}}
+      <section id="secret">
+        <h2>Signing secret</h2>
+        {{- if .Data.Secret}}
+        <div class="address">
+          <code class="code" id="secret-text">{{.Data.Secret}}</code>
+          <button class="button" type="button" data-copy="secret-text" hidden>Copy</button>
+        </div>
+        {{- end}}
+        <form method="post" action="/forms/{{.Data.Form.ID}}/secret"><button class="button">New secret</button></form>
+      </section>
+      {{- end}}
+{{end}}

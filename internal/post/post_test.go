@@ -1,0 +1,601 @@
+package post_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/umpty/formbox/internal/assert"
+	"github.com/umpty/formbox/internal/form"
+	"github.com/umpty/formbox/internal/post"
+	"github.com/umpty/formbox/internal/share"
+	"github.com/umpty/formbox/internal/spam"
+	"github.com/umpty/formbox/internal/store"
+)
+
+const (
+	originHeader = "Origin"
+)
+
+const (
+	languages    = "Accept-Language"
+	acceptHeader = "Accept"
+	kindHeader   = "Content-Type"
+	cameFor      = "X-Forwarded-For"
+	okPath       = "/ok"
+	evil         = "https://evil.example"
+	evilPage     = "https://evil.example/"
+	noForm       = "no form at this address"
+	jsonKind     = "application/json"
+	tooLarge     = "too large"
+)
+
+const (
+	site    = "https://www.example.com"
+	public  = "https://forms.example.org"
+	pairs   = "application/x-www-form-urlencoded"
+	firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+)
+
+var errOther = errors.New("something else")
+
+type world struct {
+	*httptest.Server
+
+	store *store.Store
+	post  *post.Post
+	mutex sync.Mutex
+	now   time.Time
+	fail  error
+}
+
+func (w *world) clock() time.Time {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+
+	return w.now
+}
+
+func (w *world) wait(duration time.Duration) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+
+	w.now = w.now.Add(duration)
+}
+
+// failing is a storage that cannot store when the test wants that.
+type failing struct {
+	*store.Store
+
+	world *world
+}
+
+func (f failing) Add(arrival *store.Arrival) (string, error) {
+	f.world.mutex.Lock()
+	fail := f.world.fail
+	f.world.mutex.Unlock()
+
+	if fail != nil {
+		return "", fail
+	}
+
+	return f.Store.Add(arrival) //nolint:wrapcheck // passed through
+}
+
+func start(t *testing.T, rate int) *world {
+	t.Helper()
+
+	world := &world{now: time.Now()}
+	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), Now: world.clock}))(t)
+	//nolint:gosec // these tokens are colors
+	world.post = assert.Must(post.New(failing{world.store, world}, &post.Options{
+		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Share: share.Limits{
+			Places: 100, Each: 50, Memory: 64 << 20, EachMemory: 32 << 20, Time: time.Minute, Start: time.Minute, Speed: 1 << 10, Grace: time.Second,
+		}},
+		Public: public, Tokens: "/static/tokens.css", Style: "/static/style.css", Log: slog.New(slog.DiscardHandler), Now: world.clock,
+	}))(t)
+	world.Server = httptest.NewServer(world.post)
+
+	t.Cleanup(func() {
+		world.Close()
+		assert.OK(t, world.store.Close())
+	})
+
+	return world
+}
+
+func (w *world) form(t *testing.T, change func(*store.Form)) *store.Form {
+	t.Helper()
+
+	made := &store.Form{Name: "Contact", KeepDays: 30, JudgeText: true, Sites: []string{site}}
+	if change != nil {
+		change(made)
+	}
+
+	id := assert.Must(w.store.CreateForm(t.Context(), made))(t)
+	found := assert.Must(w.store.Form(t.Context(), id))(t)
+
+	return &found
+}
+
+type answer struct {
+	status int
+	header http.Header
+	body   string
+}
+
+func (w *world) call(t *testing.T, method, path string, headers map[string]string, body string) answer {
+	t.Helper()
+
+	request := assert.Must(http.NewRequestWithContext(t.Context(), method, w.URL+path, strings.NewReader(body)))(t)
+
+	for name, value := range map[string]string{
+		kindHeader: pairs, originHeader: site, "User-Agent": firefox, languages: "en-US,en;q=0.5", acceptHeader: "text/html,*/*;q=0.8",
+		cameFor: "198.51.100.7",
+	} {
+		request.Header.Set(name, value)
+	}
+
+	for name, value := range headers {
+		request.Header.Set(name, value)
+
+		if value == "" {
+			request.Header.Del(name)
+		}
+	}
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
+	assert.OK(t, err)
+
+	content, err := io.ReadAll(response.Body)
+	assert.OK(t, errors.Join(err, response.Body.Close()))
+
+	return answer{response.StatusCode, response.Header, string(content)}
+}
+
+func (w *world) send(t *testing.T, owner *store.Form, headers map[string]string, fields ...string) answer {
+	t.Helper()
+
+	var body strings.Builder
+
+	for index := 0; index+1 < len(fields); index += 2 {
+		body.WriteString("&" + url.QueryEscape(fields[index]) + "=" + url.QueryEscape(fields[index+1]))
+	}
+
+	return w.call(t, http.MethodPost, post.Prefix+owner.Key, headers, body.String())
+}
+
+func (w *world) latest(t *testing.T) store.Entry {
+	t.Helper()
+
+	lines := assert.Must(w.store.List(t.Context(), &store.Filter{}, 0, 1))(t)
+	if len(lines) == 0 {
+		t.Fatal("nothing is stored")
+	}
+
+	return assert.Must(w.store.Entry(t.Context(), lines[0].UID))(t)
+}
+
+func (w *world) refused(t *testing.T) string {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w.post.Run(ctx)
+
+	var found []string
+
+	forms := assert.Must(w.store.Forms(t.Context()))(t)
+	for index := range forms {
+		for _, refusal := range forms[index].Refused {
+			found = append(found, fmt.Sprintf("%s %d", refusal.Reason, refusal.Count))
+		}
+	}
+
+	return strings.Join(found, ", ")
+}
+
+func TestTakesAnEntryAndThanks(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 10)
+	owner := world.form(t, nil)
+	got := world.send(t, owner, map[string]string{languages: "nl-NL,nl;q=0.9,en;q=0.8"}, "name", "Ann", "message", "Is the lamp still there?", "_website", "", "_lang", "")
+
+	assert.Equal(t, "status", got.status, http.StatusSeeOther)
+	assert.Equal(t, "to", got.header.Get("Location"), post.Prefix+owner.Key+"/sent?lang=nl")
+
+	entry := world.latest(t)
+	assert.Equal(t, "fields", entry.Fields, []form.Field{{Name: "name", Value: "Ann"}, {Name: "message", Value: "Is the lamp still there?"}})
+	assert.Equal(t, "rest", []any{entry.State, entry.Address, entry.Site, len(entry.Clues)}, []any{store.New, "", site, 0})
+
+	thanks := world.call(t, http.MethodGet, got.header.Get("Location"), nil, "")
+	assert.Contains(t, thanks.body, `<html lang="nl">`, "Bedankt, je bericht is verstuurd", `<a href="https://www.example.com">Terug naar www.example.com</a>`)
+	assert.Contains(t, thanks.header.Get("Content-Security-Policy"), "default-src 'none'", "form-action 'self' "+site)
+	assert.Lacks(t, thanks.body, "<script", "style=")
+}
+
+func TestGoesWhereTheOwnerAllows(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1000)
+	plain := world.form(t, nil)
+	set := world.form(t, func(one *store.Form) { one.Thanks = site + "/thanks" })
+	anywhere := world.form(t, func(one *store.Form) { one.Sites = nil })
+	own := func(owner *store.Form) string { return post.Prefix + owner.Key + "/sent?lang=en" }
+
+	number := 0
+
+	for _, test := range []struct {
+		owner            *store.Form
+		next, origin, to string
+	}{
+		{plain, "https://www.example.com/a?b#c", site, "https://www.example.com/a?b#c"},
+		{plain, "https://WWW.example.com/a", site, "https://WWW.example.com/a"},
+		{plain, okPath, site, site + okPath},
+		{plain, okPath, evil, own(plain)},
+		{plain, okPath, "", own(plain)},
+		{plain, evilPage, site, own(plain)},
+		{plain, "//evil.example/", site, own(plain)},
+		{plain, "///evil.example/", site, own(plain)},
+		{plain, `/\evil.example/`, site, own(plain)},
+		{plain, "/\t/evil.example/", site, own(plain)},
+		{plain, "https://www.example.com@evil.example/", site, own(plain)},
+		{plain, "https://www.example.com.evil.example/", site, own(plain)},
+		{plain, `https://evil.example\@www.example.com/`, site, own(plain)},
+		{plain, "http://www.example.com/", site, own(plain)},
+		{plain, "javascript:alert(1)", site, own(plain)},
+		{plain, "https:www.example.com", site, own(plain)},
+		{plain, "https://www.example.com/\r\nSet-Cookie: a=b", site, own(plain)},
+		{plain, "next", site, own(plain)},
+		{set, "", site, site + "/thanks"},
+		{set, evilPage, site, site + "/thanks"},
+		{anywhere, evilPage, evil, own(anywhere)},
+		{anywhere, okPath, evil, own(anywhere)},
+	} {
+		number++
+		got := world.send(t, test.owner, map[string]string{originHeader: test.origin, cameFor: fmt.Sprintf("198.51.100.%d", number)},
+			"n", strconv.Itoa(number), "_next", test.next)
+		assert.Equal(t, test.next+" from "+test.origin, got.header.Get("Location"), test.to)
+	}
+}
+
+func TestSuspectsAndSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1000)
+	owner := world.form(t, func(one *store.Form) { one.Words = []string{"Kr\u00e9dit"} })
+	anywhere := world.form(t, func(one *store.Form) { one.Sites = nil })
+	number := 0
+
+	for _, test := range []struct {
+		name    string
+		owner   *store.Form
+		headers map[string]string
+		fields  []string
+		want    []string
+	}{
+		{"the hidden field", owner, nil, []string{"_website", "http://x"}, []string{spam.Trap}},
+		{"the hidden field of others", owner, nil, []string{"_gotcha", "x"}, []string{spam.Trap}},
+		{"another site", owner, map[string]string{originHeader: evil}, nil, []string{spam.Elsewhere}},
+		{"another port", owner, map[string]string{originHeader: site + ":8443"}, nil, []string{spam.Elsewhere}},
+		{"a referrer only", owner, map[string]string{originHeader: "null", "Referer": "https://evil.example/x"}, nil, []string{spam.Elsewhere}},
+		{"any site", anywhere, map[string]string{originHeader: evil}, nil, nil},
+		{"a word of the owner", owner, nil, []string{"m", "KREDIT jetzt"}, []string{spam.Word}},
+		{"no browser", owner, map[string]string{originHeader: "", "User-Agent": "curl/8", languages: ""}, nil, []string{spam.NoOrigin, spam.NoSpeech, spam.Program}},
+		{"a browser that hides the site", owner, map[string]string{originHeader: "null"}, nil, []string{spam.NoOrigin}},
+		{"the page that gives entries back", owner, map[string]string{originHeader: public}, nil, nil},
+	} {
+		number++
+
+		got := world.send(t, test.owner, with(test.headers, number), append(test.fields, "n", strconv.Itoa(number))...)
+		assert.Equal(t, test.name, got.status, http.StatusSeeOther)
+
+		entry := world.latest(t)
+
+		kinds := make([]string, 0, len(entry.Clues))
+		for _, clue := range entry.Clues {
+			kinds = append(kinds, clue.Kind)
+		}
+
+		assert.Equal(t, test.name, strings.Join(kinds, ", "), strings.Join(test.want, ", "))
+		assert.Equal(t, test.name, entry.State == store.Suspected, spam.Sum(entry.Clues) >= spam.Enough)
+	}
+}
+
+// with gives every entry a visitor of its own.
+func with(headers map[string]string, visitor int) map[string]string {
+	all := map[string]string{cameFor: fmt.Sprintf("198.51.%d.%d", visitor/250, visitor%250)}
+	maps.Copy(all, headers)
+
+	return all
+}
+
+func TestGivesBackWhatCannotBeStored(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 10)
+	owner := world.form(t, nil)
+	world.fail = errors.Join(store.ErrFull, errOther)
+
+	got := world.send(t, owner, nil, "na\"me", `"><script>x</script>`, "message", "one\r\ntwo</textarea><b>", "_next", site+okPath, "_lang", "de")
+	assert.Equal(t, "status", got.status, http.StatusServiceUnavailable)
+	assert.Contains(t, got.body, `<html lang="de">`, "Nicht gesendet", `action="`+post.Prefix+owner.Key+`"`,
+		`name="na&#34;me" value="&#34;&gt;&lt;script&gt;x&lt;/script&gt;"`, ">\none\r\ntwo&lt;/textarea&gt;&lt;b&gt;</textarea>",
+		`<input type="hidden" name="_next" value="https://www.example.com/ok">`, `<input type="hidden" name="_lang" value="de">`, `<label for="f0">na&#34;me</label>`)
+	assert.Lacks(t, got.body, "<script>")
+	assert.Equal(t, "retry", got.header.Get("Retry-After"), "60")
+	assert.Equal(t, "nothing stored", len(assert.Must(world.store.List(t.Context(), &store.Filter{}, 0, 9))(t)), 0)
+
+	for fail, reason := range map[error]string{store.ErrPart: post.Part, errOther: post.Broken} {
+		world.mutex.Lock()
+		world.fail = fail
+		world.mutex.Unlock()
+		assert.Equal(t, reason, world.send(t, owner, nil, "a", reason).status, http.StatusServiceUnavailable)
+	}
+
+	assert.Equal(t, "the owner sees it", len(strings.Split(world.refused(t), ", ")), 3)
+	assert.Contains(t, world.refused(t), "storage full 1")
+}
+
+func TestRefusesWhatIsNoEntry(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1000)
+	owner := world.form(t, nil)
+	path := post.Prefix + owner.Key
+
+	var files bytes.Buffer
+
+	writer := multipart.NewWriter(&files)
+	part := assert.Must(writer.CreateFormFile("doc", "a.txt"))(t)
+	assert.Must(part.Write([]byte("abc")))(t)
+	assert.OK(t, writer.Close())
+
+	for _, test := range []struct {
+		name, method, path, kind, body string
+		status                         int
+		says                           string
+	}{
+		{"nothing filled in", http.MethodPost, path, pairs, "a=&b=+", http.StatusUnprocessableEntity, "nothing was filled in"},
+		{"an unknown form", http.MethodPost, post.Prefix + "nothing", pairs, "a=1", http.StatusNotFound, noForm},
+		{"another path", http.MethodPost, path + "/x", pairs, "a=1", http.StatusNotFound, noForm},
+		{"a visit", http.MethodGet, path, pairs, "", http.StatusMethodNotAllowed, "only takes what a form sends"},
+		{"json", http.MethodPost, path, jsonKind, "{}", http.StatusBadRequest, "arrived damaged"},
+		{"too much text", http.MethodPost, path, pairs, "a=" + strings.Repeat("x", 300<<10), http.StatusRequestEntityTooLarge, tooLarge},
+		{"too much of anything", http.MethodPost, path, pairs, "a=" + strings.Repeat("x", 800<<10), http.StatusRequestEntityTooLarge, tooLarge},
+		{"too many fields", http.MethodPost, path, pairs, strings.Repeat("a=1&", 201), http.StatusRequestEntityTooLarge, tooLarge},
+		{"files", http.MethodPost, path, writer.FormDataContentType(), files.String(), http.StatusUnprocessableEntity, "takes no files"},
+	} {
+		got := world.call(t, test.method, test.path, map[string]string{kindHeader: test.kind}, test.body)
+		assert.Equal(t, test.name, got.status, test.status)
+		assert.Contains(t, got.body, test.says)
+	}
+
+	assert.Equal(t, "nothing stored", len(assert.Must(world.store.List(t.Context(), &store.Filter{}, 0, 9))(t)), 0)
+	assert.Contains(t, world.refused(t), post.Files+" 1", post.TooLarge+" 3", post.Damaged+" 1")
+}
+
+func TestTakesFilesWhenTheFormDoes(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1000)
+	owner := world.form(t, func(one *store.Form) { one.Uploads = true })
+
+	send := func(count, size int) answer {
+		var body bytes.Buffer
+
+		writer := multipart.NewWriter(&body)
+		assert.OK(t, writer.WriteField("name", "Ann"))
+
+		for number := range count {
+			part := assert.Must(writer.CreateFormFile("doc", fmt.Sprintf("%d.bin", number)))(t)
+			assert.Must(part.Write(make([]byte, size)))(t)
+		}
+
+		assert.OK(t, writer.Close())
+
+		return world.call(t, http.MethodPost, post.Prefix+owner.Key, map[string]string{kindHeader: writer.FormDataContentType()}, body.String())
+	}
+
+	assert.Equal(t, "two files", send(2, 100<<10).status, http.StatusSeeOther)
+	assert.Equal(t, "stored", len(world.latest(t).Attached), 2)
+	assert.Equal(t, "too many", send(21, 1).status, http.StatusRequestEntityTooLarge)
+	assert.Equal(t, tooLarge, send(1, 2<<20).status, http.StatusRequestEntityTooLarge)
+
+	world.mutex.Lock()
+	world.fail = store.ErrFull
+	world.mutex.Unlock()
+	assert.Contains(t, send(1, 1).body, "Files have to be chosen again")
+}
+
+func TestAnswersScripts(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1000)
+	owner := world.form(t, nil)
+	anywhere := world.form(t, func(one *store.Form) { one.Sites = nil })
+
+	got := world.send(t, owner, map[string]string{acceptHeader: jsonKind}, "a", "1")
+	assert.Equal(t, "answer", []any{got.status, got.body, got.header.Get("Access-Control-Allow-Origin")}, []any{http.StatusOK, "{\"ok\":true}\n", site})
+
+	got = world.send(t, owner, map[string]string{acceptHeader: "*/*", "Sec-Fetch-Mode": "cors"}, "a", "0")
+	assert.Equal(t, "a script that asks for nothing", got.body, "{\"ok\":true}\n")
+
+	got = world.send(t, owner, map[string]string{acceptHeader: jsonKind}, "a", "")
+	assert.Equal(t, "type", got.header.Get(kindHeader), "application/problem+json")
+
+	var problem map[string]any
+
+	assert.OK(t, json.Unmarshal([]byte(got.body), &problem))
+	assert.Equal(t, "status", problem["status"], any(float64(http.StatusUnprocessableEntity)))
+
+	got = world.send(t, owner, map[string]string{originHeader: evil, acceptHeader: jsonKind}, "a", "2")
+	assert.Equal(t, "another site may not read it", got.header.Get("Access-Control-Allow-Origin"), "")
+
+	got = world.send(t, anywhere, map[string]string{originHeader: "https://any.example"}, "a", "3")
+	assert.Equal(t, "without sites", got.header.Get("Access-Control-Allow-Origin"), "https://any.example")
+}
+
+func TestOneVisitorCannotUseUpAForm(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 10)
+	owner := world.form(t, nil)
+	statuses := map[int]int{}
+
+	for number := range 40 {
+		statuses[world.send(t, owner, nil, "n", strconv.Itoa(number)).status]++
+	}
+
+	assert.Equal(t, "one visitor", statuses, map[int]int{http.StatusSeeOther: 10, http.StatusTooManyRequests: 30})
+	assert.Equal(t, "another one", world.send(t, owner, with(nil, 1), "n", "x").status, http.StatusSeeOther)
+	assert.Equal(t, "and he is not suspected", world.latest(t).State, store.New)
+	assert.Contains(t, world.refused(t), post.Alone+" 30")
+	assert.True(t, "the proxy says who it is", !world.post.Blind())
+
+	world.wait(20 * time.Second)
+	assert.Equal(t, "a little later", world.send(t, owner, nil, "n", "y").status, http.StatusSeeOther)
+}
+
+func TestOneVisitorHasFewPlaces(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 10)
+	owner := world.form(t, nil)
+
+	for range 4 {
+		conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", world.Listener.Addr().String()))(t)
+		t.Cleanup(func() { assert.Close(t, conn) })
+
+		_, err := io.WriteString(conn, "POST "+post.Prefix+owner.Key+" HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 198.51.100.7\r\nContent-Length: 9\r\n\r\na=")
+		assert.OK(t, err)
+	}
+
+	for deadline := time.Now().Add(time.Minute); world.send(t, owner, nil, "a", "").status != http.StatusTooManyRequests; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("one visitor has as many places as he wants")
+		}
+	}
+
+	assert.Equal(t, "another one", world.send(t, owner, with(nil, 1), "a", "1").status, http.StatusSeeOther)
+}
+
+func TestAFloodIsSuspectedAndThenRefused(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1)
+	owner, other := world.form(t, nil), world.form(t, nil)
+	count := map[string]int{}
+
+	for number := range 80 {
+		if got := world.send(t, owner, with(nil, number), "n", strconv.Itoa(number)); got.status != http.StatusSeeOther {
+			assert.Contains(t, got.body, "too many messages at once", `value="`+strconv.Itoa(number)+`"`)
+			count["refused"]++
+
+			continue
+		}
+
+		count[world.latest(t).State]++
+	}
+
+	assert.Equal(t, "flood", count, map[string]int{store.New: 6, store.Suspected: 54, "refused": 20})
+	assert.Equal(t, "another form", world.send(t, other, with(nil, 500), "n", "x").status, http.StatusSeeOther)
+	assert.Equal(t, "is not touched", world.latest(t).State, store.New)
+}
+
+func TestAProxyThatHidesVisitorsDoesNotLockThemOut(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 100)
+	owner := world.form(t, func(one *store.Form) { one.KeepAddress = true })
+
+	for number := range 30 {
+		assert.Equal(t, "status", world.send(t, owner, map[string]string{cameFor: ""}, "n", strconv.Itoa(number)).status, http.StatusSeeOther)
+	}
+
+	assert.Equal(t, "the address of a proxy is of no use", world.latest(t).Address, "")
+	assert.True(t, "it is noticed", world.post.Blind())
+	world.send(t, owner, nil, "n", "with")
+	assert.Equal(t, "address", world.latest(t).Address, "198.51.100.7")
+}
+
+func TestForgetsVisitorsWhenThereAreTooMany(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 10000)
+	owner := world.form(t, nil)
+
+	for number := range 2100 {
+		assert.Equal(t, "status", world.call(t, http.MethodPost, post.Prefix+owner.Key, with(nil, number), "a=1").status, http.StatusSeeOther)
+	}
+
+	assert.Equal(t, "the same content is one entry", world.latest(t).Copies, 2100)
+}
+
+func TestKnowsEveryLanguage(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 10)
+	owner := world.form(t, nil)
+
+	for accepted, want := range map[string]string{
+		"nl": "nl", "de-CH": "de", "fr;q=0.9": "fr", "es": "es", "it": "it", "pt-BR,en": "pt", "pl": "pl", "": "en", "xx,yy-ZZ,*": "en", "ja,FR": "fr",
+	} {
+		got := world.call(t, http.MethodGet, post.Prefix+owner.Key+"/sent", map[string]string{languages: accepted}, "")
+		assert.Contains(t, got.body, `<html lang="`+want+`">`)
+	}
+}
+
+func FuzzAnyEntryIsStoredOrRefused(f *testing.F) {
+	f.Add(pairs, []byte("a=1&_next=//x"), site)
+	f.Add("multipart/form-data; boundary=x", []byte("--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--x--"), "null")
+
+	storage := assert.Must(store.Open(f.Context(), store.Options{Directory: f.TempDir()}))(f)
+	f.Cleanup(func() { assert.OK(f, storage.Close()) })
+
+	owner := &store.Form{Name: "x", Uploads: true, JudgeText: true, KeepAddress: true}
+	id := assert.Must(storage.CreateForm(f.Context(), owner))(f)
+	found := assert.Must(storage.Form(f.Context(), id))(f)
+	public := assert.Must(post.New(storage, &post.Options{
+		Limits: post.Limits{Upload: 1 << 10, Rate: 10000, Share: share.Limits{Places: 10, Each: 10, Memory: 1 << 30, EachMemory: 1 << 30, Time: time.Minute, Start: time.Minute}},
+		Log:    slog.New(slog.DiscardHandler), Now: time.Now,
+	}))(f)
+
+	f.Fuzz(func(t *testing.T, kind string, body []byte, origin string) {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, post.Prefix+found.Key, bytes.NewReader(body))
+		request.Header.Set(kindHeader, kind)
+		request.Header.Set(originHeader, origin)
+
+		recorder := &deadlines{httptest.NewRecorder()}
+		public.ServeHTTP(recorder, request)
+
+		switch recorder.Code {
+		case http.StatusSeeOther:
+			assert.True(t, "a place to go", strings.HasPrefix(recorder.Header().Get("Location"), post.Prefix+found.Key))
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
+		default:
+			t.Errorf("status %d", recorder.Code)
+		}
+	})
+}
+
+type deadlines struct{ *httptest.ResponseRecorder }
+
+func (deadlines) SetReadDeadline(time.Time) error { return nil }

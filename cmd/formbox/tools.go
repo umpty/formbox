@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/umpty/formbox/internal/server"
+	"github.com/umpty/formbox/internal/store"
+	"github.com/umpty/formbox/internal/web"
+)
+
+const (
+	healthTime  = 5 * time.Second
+	secretLimit = 4096
+)
+
+var (
+	errDifferent = errors.New("the two passwords are not the same")
+	errNoData    = errors.New("there is no data in this directory, name another one with --data or FORMBOX_DATA")
+	errTerminal  = errors.New("a backup is not text, send it to a file as in: formbox backup - > formbox.db")
+	errPassword  = errors.New("needs a password on the standard input or typed at the prompt")
+	errPartial   = errors.New("the backup is not complete")
+	errNotReady  = errors.New("the server is not ready")
+)
+
+func settingsNamed(options ...string) []server.Setting {
+	var chosen []server.Setting
+
+	for _, setting := range server.SettingList() {
+		for _, option := range options {
+			if setting.Option == option {
+				chosen = append(chosen, setting)
+			}
+		}
+	}
+
+	return chosen
+}
+
+// withStore opens the data next to a running server, or alone when none is running.
+func withStore(command *cobra.Command, settings []server.Setting, do func(*store.Store) error) error {
+	directory, err := server.DataDirectory(settingsOf(command, settings)("data"))
+	if err != nil {
+		return usageError{err}
+	}
+
+	opened, err := store.Open(command.Context(), store.Options{Directory: directory, Beside: true})
+	if err != nil {
+		return fmt.Errorf("%s: %w", directory, err)
+	}
+
+	return errors.Join(do(opened), opened.Close())
+}
+
+func passwordCommand() *cobra.Command {
+	settings := settingsNamed("data")
+	command := &cobra.Command{
+		Use:     "password",
+		Short:   "Set the password and sign out every browser, also while the server runs",
+		Example: "  formbox password\n  formbox password < password.txt",
+		Args:    usage(cobra.NoArgs),
+		RunE: func(command *cobra.Command, _ []string) error {
+			directory, err := hasData(settingsOf(command, settings)("data"))
+			if err != nil {
+				return err
+			}
+
+			password, err := readPassword()
+			if err != nil {
+				return err
+			}
+
+			if err := web.CheckPassword(password); err != nil {
+				return fmt.Errorf("the password is refused: %w", err)
+			}
+
+			return withStore(command, settings, func(opened *store.Store) error {
+				if err := opened.SetPassword(command.Context(), web.HashPassword(password)); err != nil {
+					return fmt.Errorf("the password is not changed: %w", err)
+				}
+
+				_, err := fmt.Fprintf(command.ErrOrStderr(), "formbox: new password for %s, every browser is signed out\n", directory)
+
+				return err //nolint:wrapcheck // the output says it all
+			})
+		},
+	}
+	addSettings(command, settings, "")
+
+	return command
+}
+
+func readPassword() (string, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		text, err := io.ReadAll(io.LimitReader(os.Stdin, secretLimit))
+		if err != nil {
+			return "", fmt.Errorf("password: %w", err)
+		}
+
+		password := strings.TrimRight(string(text), "\r\n")
+		if password == "" {
+			return "", usageError{errPassword}
+		}
+
+		return password, nil
+	}
+
+	first, err := ask("New password: ")
+	if err != nil {
+		return "", err
+	}
+
+	second, err := ask("Again: ")
+	if err != nil {
+		return "", err
+	}
+
+	if first != second {
+		return "", errDifferent
+	}
+
+	return first, nil
+}
+
+func backupCommand() *cobra.Command {
+	settings := settingsNamed("data")
+	command := &cobra.Command{
+		Use:     "backup <file>",
+		Short:   "Write a complete copy of the data to a new file, or to the standard output with -, also while the server runs",
+		Example: "  formbox backup /srv/backup/formbox.db\n  formbox backup - > formbox.db",
+		Args:    usage(cobra.ExactArgs(1)),
+		RunE: func(command *cobra.Command, arguments []string) error {
+			if _, err := hasData(settingsOf(command, settings)("data")); err != nil {
+				return err
+			}
+
+			return withStore(command, settings, func(opened *store.Store) error {
+				if arguments[0] == "-" {
+					return streamBackup(command.Context(), opened)
+				}
+
+				return opened.Backup(command.Context(), arguments[0])
+			})
+		},
+	}
+	addSettings(command, settings, "")
+
+	return command
+}
+
+func streamBackup(ctx context.Context, opened *store.Store) error {
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		return usageError{errTerminal}
+	}
+
+	// The program would end at once when the reader goes away, and leave a copy with every secret behind.
+	signal.Ignore(syscall.SIGPIPE)
+
+	if err := opened.StreamBackup(ctx, os.Stdout); err != nil {
+		return fmt.Errorf("%w: %w", errPartial, err)
+	}
+
+	return nil
+}
+
+// hasData refuses to make a new database where one is expected. It returns the directory.
+func hasData(text string) (string, error) {
+	directory, err := server.DataDirectory(text)
+	if err != nil {
+		return "", usageError{err}
+	}
+
+	if _, err := os.Stat(store.File(directory)); err != nil {
+		return "", fmt.Errorf("%s: %w", directory, errNoData)
+	}
+
+	return directory, nil
+}
+
+func healthCommand() *cobra.Command {
+	settings := settingsNamed("listen")
+	command := &cobra.Command{
+		Use:     "health",
+		Short:   "Ask the server on this machine whether it can take entries",
+		Example: "  formbox health",
+		Args:    usage(cobra.NoArgs),
+		RunE: func(command *cobra.Command, _ []string) error {
+			return health(command.Context(), settingsOf(command, settings)("listen"))
+		},
+	}
+	addSettings(command, settings, "")
+
+	return command
+}
+
+func health(ctx context.Context, listen string) error {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return usageError{fmt.Errorf("--listen %q: %w", listen, err)}
+	}
+
+	if address := net.ParseIP(host); host == "" || address != nil && address.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, healthTime)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/readyz", http.NoBody)
+	if err != nil {
+		return fmt.Errorf("health: %w", err)
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return fmt.Errorf("health: %w", err)
+	}
+
+	text, err := io.ReadAll(io.LimitReader(response.Body, secretLimit))
+	if err = errors.Join(err, response.Body.Close()); err != nil {
+		return fmt.Errorf("health: %w", err)
+	}
+
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: %s", errNotReady, strings.TrimSpace(string(text)))
+	}
+
+	return nil
+}
+
+// ask reads something secret from the terminal without showing it.
+func ask(prompt string) (string, error) {
+	input := int(os.Stdin.Fd())
+	if !term.IsTerminal(input) {
+		return "", usageError{errPassword}
+	}
+
+	if _, err := os.Stderr.WriteString(prompt); err != nil {
+		return "", fmt.Errorf("prompt: %w", err)
+	}
+
+	text, err := term.ReadPassword(input)
+	if _, printed := os.Stderr.WriteString("\n"); err != nil || printed != nil {
+		return "", fmt.Errorf("prompt: %w", errors.Join(err, printed))
+	}
+
+	return string(text), nil
+}

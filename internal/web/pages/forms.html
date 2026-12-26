@@ -1,0 +1,24 @@
+{{define "content"}}
+      <div class="head">
+        <h1>Forms</h1>
+        <a class="button{{if not .Data.Forms}} primary{{end}}" href="/forms/new">New form</a>
+      </div>
+      {{- if .Data.Forms}}
+      <table>
+        <thead><tr><th>Name</th><th>Sites</th><th class="number">New</th><th class="number">Done</th><th class="number">Suspected</th></tr></thead>
+        <tbody>
+          {{- range .Data.Forms}}
+          <tr>
+            <td><a href="/forms/{{.ID}}">{{plain .Name}}</a>{{if .Refused}} <span class="bad">refused some</span>{{end}}</td>
+            <td>{{join .Sites ", "}}</td>
+            <td class="number" data-label="New"><a href="/?form={{.ID}}">{{.New}}</a></td>
+            <td class="number" data-label="Done"><a href="/?form={{.ID}}&amp;state=done">{{.Done}}</a></td>
+            <td class="number" data-label="Suspected"><a href="/?form={{.ID}}&amp;state=suspected">{{.Suspected}}</a></td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      {{- else}}
+      <p>No forms yet.</p>
+      {{- end}}
+{{end}}
