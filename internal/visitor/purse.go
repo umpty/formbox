@@ -34,15 +34,15 @@ func NewPurse(most float64, refill time.Duration) *Purse {
 
 // Take spends an amount, or nothing when the visitor or a network around him has not as much left.
 func (p *Purse) Take(visitor *Visitor, amount float64, now time.Time) bool {
-	return p.take(visitor.networks(), amount, now)
+	return p.pay(visitor.networks(), amount, now)
 }
 
 // TakeAlone spends an amount of the visitor, whatever others in the networks around him did.
 func (p *Purse) TakeAlone(visitor *Visitor, amount float64, now time.Time) bool {
-	return p.take(visitor.networks()[:1], amount, now)
+	return p.pay(visitor.networks()[:1], amount, now)
 }
 
-func (p *Purse) take(networks []Around, amount float64, now time.Time) bool {
+func (p *Purse) pay(networks []Around, amount float64, now time.Time) bool {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 
@@ -50,7 +50,7 @@ func (p *Purse) take(networks []Around, amount float64, now time.Time) bool {
 		// A little more, because the parts are not exact.
 		const rounding = 1e-9
 
-		if p.spent(one.Network, now)+p.part(one, amount) > 1+rounding {
+		if p.debt(one.Network, now)+p.part(one, amount) > 1+rounding {
 			return false
 		}
 	}
@@ -73,14 +73,14 @@ func (p *Purse) Spent(visitor *Visitor, now time.Time) float64 {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 
-	return p.spent(visitor.Network, now)
+	return p.debt(visitor.Network, now)
 }
 
 func (p *Purse) part(network Around, amount float64) float64 {
 	return amount / p.most / float64(network.Visitors)
 }
 
-func (p *Purse) spent(network string, now time.Time) float64 {
+func (p *Purse) debt(network string, now time.Time) float64 {
 	one, found := p.accounts[network]
 	if !found {
 		return 0
@@ -95,18 +95,18 @@ func (p *Purse) add(networks []Around, amount float64, now time.Time) {
 			p.forget(now)
 		}
 
-		p.accounts[one.Network] = account{spent: max(p.spent(one.Network, now)+p.part(one, amount), 0), at: now}
+		p.accounts[one.Network] = account{spent: max(p.debt(one.Network, now)+p.part(one, amount), 0), at: now}
 	}
 }
 
 // forget drops those who have everything again, and at least the half that spent the least.
 func (p *Purse) forget(now time.Time) {
 	networks := slices.SortedFunc(maps.Keys(p.accounts), func(one, other string) int {
-		return cmp.Compare(p.spent(one, now), p.spent(other, now))
+		return cmp.Compare(p.debt(one, now), p.debt(other, now))
 	})
 
 	for index, network := range networks {
-		if index < len(networks)/2 || p.spent(network, now) == 0 {
+		if index < len(networks)/2 || p.debt(network, now) == 0 {
 			delete(p.accounts, network)
 		}
 	}

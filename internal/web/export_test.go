@@ -31,7 +31,7 @@ func (t *Turns) Waiting() int {
 	return len(t.waiting)
 }
 
-// Guess takes the turn of strangers, as if a password was checked until the result is called.
-func (w *Web) Guess(ctx context.Context) (leave func(), taken bool) {
+// Occupy takes the turn of strangers, as if a password was checked until the result is called.
+func (w *Web) Occupy(ctx context.Context) (leave func(), taken bool) {
 	return w.guessing.leave, w.guessing.take(ctx, 0)
 }

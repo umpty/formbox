@@ -13,5 +13,5 @@ docker run --rm --cpus 2 --memory 2g --ulimit nofile=60000 --env COMMIT="$commit
 		cp /strangers_test.go cmd/formbox/
 		go test -c -o /attack ./cmd/formbox 2> /dev/null
 		cd cmd/formbox
-		/attack -test.v -test.run "$ATTACKS" | grep " of "
+		/attack -test.v -test.run "$ATTACKS" | grep -E " of |a second\$|took"
 	'

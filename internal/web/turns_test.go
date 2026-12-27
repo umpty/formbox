@@ -101,7 +101,7 @@ func TestChecksOnePasswordAtATime(t *testing.T) {
 
 	assert.Equal(t, "the owner signs in", world.signIn(t, home, phrase), http.StatusOK)
 
-	leave, taken := world.pages.Guess(t.Context())
+	leave, taken := world.pages.Occupy(t.Context())
 	assert.True(t, "a turn", taken)
 
 	done := make(chan int, 1)

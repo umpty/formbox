@@ -20,7 +20,9 @@ import (
 )
 
 const (
-	aSite = "https://a.example"
+	aSite  = "https://a.example"
+	called = "Contact"
+	author = "Ann"
 )
 
 const (
@@ -95,7 +97,7 @@ func (w *world) reopen(t *testing.T) {
 func (w *world) form(t *testing.T, change func(*store.Form)) *store.Form {
 	t.Helper()
 
-	made := &store.Form{Name: "Contact", KeepDays: 30, JudgeText: true, HookSecret: "whsec_AAAA"}
+	made := &store.Form{Name: called, KeepDays: 30, JudgeText: true, HookSecret: "whsec_AAAA"}
 	if change != nil {
 		change(made)
 	}
@@ -108,8 +110,8 @@ func (w *world) form(t *testing.T, change func(*store.Form)) *store.Form {
 
 func arrival(owner *store.Form, message string) *store.Arrival {
 	return &store.Arrival{
-		Form: owner, ReceivedAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC), Fields: []form.Field{{Name: "name", Value: "Ann"}, {Name: "message", Value: message}},
-		Title: "Ann", Excerpt: message, Digest: []byte(message),
+		Form: owner, ReceivedAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC), Fields: []form.Field{{Name: "name", Value: author}, {Name: "message", Value: message}},
+		Title: author, Excerpt: message, Digest: []byte(message),
 	}
 }
 
@@ -746,12 +748,12 @@ func TestReadsOlderFormats(t *testing.T) {
 
 		opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
 		forms := assert.Must(opened.Forms(t.Context()))(t)
-		assert.Equal(t, "forms", []any{forms[0].Name, forms[0].New, forms[0].Suspected, forms[1].Name, forms[1].New, forms[1].Suspected}, []any{"Contact", int64(2), int64(1), "Poll", int64(1), int64(1)})
+		assert.Equal(t, "forms", []any{forms[0].Name, forms[0].New, forms[0].Suspected, forms[1].Name, forms[1].New, forms[1].Suspected}, []any{called, int64(2), int64(1), "Poll", int64(1), int64(1)})
 
 		filter := &store.Filter{FormID: forms[0].ID, Text: "lamp"}
 		lines := assert.Must(opened.List(t.Context(), filter, 0, 10))(t)
 		entry := assert.Must(opened.Entry(t.Context(), lines[0].UID))(t)
-		assert.Equal(t, "an entry", []any{entry.Title, entry.Copies, len(entry.Attached), len(entry.Deliveries), entry.Site}, []any{"Ann", 1, 1, 1, "https://www.example.com"})
+		assert.Equal(t, "an entry", []any{entry.Title, entry.Copies, len(entry.Attached), len(entry.Deliveries), entry.Site}, []any{author, 1, 1, 1, "https://www.example.com"})
 
 		_, latest, err := opened.Count(t.Context(), filter)
 		assert.OK(t, err)

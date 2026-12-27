@@ -148,7 +148,7 @@ func (s *Server) assemble(code string) error {
 
 // bodies says how much entries may take while they arrive. One visitor gets a half and one form three quarters, and what
 // is left each time has room for one of the largest.
-func (s *Server) bodies(limits *post.Limits) share.Limits {
+func (*Server) bodies(limits *post.Limits) share.Limits {
 	largest := max(leastRest, limits.Body()+smallBody)
 
 	return share.Limits{
@@ -231,7 +231,8 @@ func (s *Server) orderly(knows func(*http.Request) bool, next http.Handler) http
 // arrivesAlone reads a body of somebody who is not signed in. Of too many of one visitor the oldest goes.
 func (s *Server) arrivesAlone(writer http.ResponseWriter, request *http.Request, halves *visitor.Crowd) bool {
 	if from := visitor.Of(request); !from.Shared {
-		defer halves.Enter(&from, func() { s.interrupt(writer) })()
+		leave := halves.Enter(&from, func() { s.interrupt(writer) })
+		defer leave()
 	}
 
 	return s.arrives(writer, request, strangerBytes)
@@ -245,7 +246,7 @@ func (s *Server) interrupt(writer http.ResponseWriter) {
 }
 
 // arrives reads the whole body, so that whoever looks at it later does not wait for anybody.
-func (s *Server) arrives(writer http.ResponseWriter, request *http.Request, limit int64) bool {
+func (*Server) arrives(writer http.ResponseWriter, request *http.Request, limit int64) bool {
 	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, limit))
 	if err == nil {
 		// Without all of the body the limit in time has to stay, because the HTTP server reads what is left.

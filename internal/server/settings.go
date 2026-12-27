@@ -64,7 +64,7 @@ func SettingList() []Setting {
 		{"smtp-security", "FORMBOX_SMTP_SECURITY", "", "starttls, tls or none (default tls on port 465, otherwise starttls)"},
 		{"smtp-user", "FORMBOX_SMTP_USER", "", "name to sign in with at the mail server"},
 		{"mail-from", "FORMBOX_MAIL_FROM", "", "address that mail comes from"},
-		{"rate", "FORMBOX_RATE", "10", "entries per minute that a form takes in the long run, more are suspected"},
+		{"rate", "FORMBOX_RATE", "10", "entries per minute that a form takes in the long run, before it suspects those who send many"},
 		{"max-upload", "FORMBOX_MAX_UPLOAD", "10M", "largest size of all files of an entry, up to 100M"},
 		{"max-storage", "FORMBOX_MAX_STORAGE", "10G", "refuse entries when the data is this large, 0 for no limit"},
 		{"min-free", "FORMBOX_MIN_FREE", "256M", "refuse entries when the disk has less free than this"},

@@ -19,6 +19,7 @@ import (
 const (
 	parted  = "multipart/form-data; boundary=x"
 	address = "a@example.org"
+	onePair = "a=1"
 )
 
 const pairs = "application/x-www-form-urlencoded"
@@ -82,9 +83,9 @@ func TestRefuses(t *testing.T) {
 		name, kind, body string
 		want             error
 	}{
-		{"no type", "", "a=1", form.ErrKind},
+		{"no type", "", onePair, form.ErrKind},
 		{"json", "application/json", "{}", form.ErrKind},
-		{"plain text", "text/plain", "a=1", form.ErrKind},
+		{"plain text", "text/plain", onePair, form.ErrKind},
 		{"no boundary", "multipart/form-data", "--x--", form.ErrBroken},
 		{"cut off", parted, "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhalf", form.ErrBroken},
 		{"cut off in the middle", parted, part(`form-data; name="a"`, "", "1"), form.ErrBroken},
@@ -122,7 +123,7 @@ func TestSavesTheTextOfWhatIsTooLarge(t *testing.T) {
 		{"cut off", parted, part(`form-data; name="a"`, "", "1") + part(`form-data; name="b"`, "", "2") + part(`form-data; name="c"`, "", "3"), text},
 		{"cut off at the start", parted, part(`form-data; name="a"`, "", "1"), nil},
 		{"json", "application/json", "{}", nil},
-		{"no type", "", "a=1", nil},
+		{"no type", "", onePair, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

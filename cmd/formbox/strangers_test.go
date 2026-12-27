@@ -24,7 +24,13 @@ import (
 // These tests attack a server from outside. They know nothing about its code, so scripts/strangers.sh also runs them
 // against an older version.
 
-const pairs = "Content-Type: application/x-www-form-urlencoded\r\n"
+const (
+	pairs = "Content-Type: application/x-www-form-urlencoded\r\n"
+	// many is how often everybody else tries.
+	many = 30
+
+	signInPath = "/login"
+)
 
 // begin opens a connection and sends the start of a request.
 func begin(t *testing.T, running *server, path, more string, length, sent int) net.Conn {
@@ -35,6 +41,10 @@ func begin(t *testing.T, running *server, path, more string, length, sent int) n
 	conn, err := (&net.Dialer{Timeout: patience}).DialContext(t.Context(), "tcp", host)
 	if err != nil {
 		return nil
+	}
+
+	if path == "" {
+		return conn
 	}
 
 	writer := bufio.NewWriter(conn)
@@ -66,7 +76,7 @@ type request struct {
 }
 
 // ask returns the status and the answer, or zero when there was none.
-func (s *server) ask(t *testing.T, one request) (int, string) {
+func (s *server) ask(t *testing.T, one request) (status int, text string) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
@@ -151,8 +161,10 @@ func (s storm) rage(t *testing.T, running *server) (stop func() int) {
 		work   sync.WaitGroup
 		mutex  sync.Mutex
 		opened int
+		over   bool
 	)
 
+	open := map[net.Conn]bool{}
 	began := time.Now()
 	done := make(chan struct{})
 	one := func() {
@@ -163,9 +175,19 @@ func (s storm) rage(t *testing.T, running *server) (stop func() int) {
 
 		mutex.Lock()
 		opened++
+		open[conn] = !over
+		late := over
 		mutex.Unlock()
 
-		linger(t, conn, done)
+		if !late {
+			linger(conn)
+		}
+
+		mutex.Lock()
+		defer mutex.Unlock()
+
+		delete(open, conn)
+		shut(t, conn)
 	}
 
 	work.Go(func() {
@@ -187,31 +209,25 @@ func (s storm) rage(t *testing.T, running *server) (stop func() int) {
 	})
 
 	return func() int {
-		perSecond := func(count int) int { return int(float64(count) / time.Since(began).Seconds()) }
+		mutex.Lock()
 
+		perSecond := int(float64(opened) / time.Since(began).Seconds())
+		over = true
+
+		for conn := range open {
+			shut(t, conn)
+		}
+
+		mutex.Unlock()
 		close(done)
 		work.Wait()
 
-		return perSecond(opened)
+		return perSecond
 	}
 }
 
-// linger waits for the end of the connection or of the test.
-func linger(t *testing.T, conn net.Conn, done <-chan struct{}) {
-	t.Helper()
-
-	over := make(chan struct{})
-	defer close(over)
-
-	go func() {
-		select {
-		case <-done:
-		case <-over:
-		}
-
-		shut(t, conn)
-	}()
-
+// linger waits until the server ends the connection.
+func linger(conn net.Conn) {
 	// Without this the machine would run out of ports. It fails when the server closed the connection already.
 	if own, ok := conn.(*net.TCPConn); ok && own.SetLinger(0) != nil {
 		return
@@ -241,10 +257,11 @@ func TestHalfRequestsDoNotLockTheOwnerOut(t *testing.T) {
 		name  string
 		storm storm
 	}{
-		{"512 a second", storm{512, "/login", pairs + stranger}},
-		{"1000 a second", storm{1000, "/login", pairs + stranger}},
-		{"2000 a second", storm{2000, "/login", pairs + stranger}},
-		{"2000 a second that name no visitor", storm{2000, "/login", pairs}},
+		{"512 a second", storm{512, signInPath, pairs + stranger}},
+		{"1000 a second", storm{1000, signInPath, pairs + stranger}},
+		{"2000 a second", storm{2000, signInPath, pairs + stranger}},
+		{"2000 a second that name no visitor", storm{2000, signInPath, pairs}},
+		{"3000 a second that say nothing", storm{3000, "", ""}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -255,15 +272,16 @@ func TestHalfRequestsDoNotLockTheOwnerOut(t *testing.T) {
 			running := serve(t, t.TempDir())
 			owner := settle(t, running)
 			stop := test.storm.rage(t, running)
+			fresh := &http.Client{Jar: owner.client.Jar, Transport: &http.Transport{DisableKeepAlives: true}}
 
 			time.Sleep(2 * time.Second)
 
-			signIns, pages, entries := []int{}, []int{}, []int{}
+			signIns, pages, entries := make([]int, 0, many), make([]int, 0, many), make([]int, 0, many)
 
-			for number := range 30 {
-				signIns = append(signIns, running.fillIn(t, guest(number), "/login", url.Values{changing: {phrase}}))
+			for number := range many {
+				signIns = append(signIns, running.fillIn(t, guest(number), signInPath, url.Values{changing: {phrase}}))
 
-				page, err := call(t, owner.client, http.MethodGet, running.address+"/", nil)
+				page, err := call(t, fresh, http.MethodGet, running.address+"/", nil)
 				if err != nil {
 					t.Log(err)
 				}
@@ -326,19 +344,19 @@ func TestWrongPasswordsDoNotLockTheOwnerOut(t *testing.T) {
 			settle(t, running)
 
 			stop := each(100, func(number int) {
-				running.fillIn(t, address(number), "/login", url.Values{changing: {"wrong"}})
+				running.fillIn(t, address(number), signInPath, url.Values{changing: {"wrong"}})
 			})
 
 			time.Sleep(5 * time.Second)
 
-			signIns := []int{}
+			signIns := make([]int, 0, many)
 
 			var longest time.Duration
 
-			for number := range 30 {
+			for number := range many {
 				started := time.Now()
 
-				signIns = append(signIns, running.fillIn(t, guest(number), "/login", url.Values{changing: {phrase}}))
+				signIns = append(signIns, running.fillIn(t, guest(number), signInPath, url.Values{changing: {phrase}}))
 				longest = max(longest, time.Since(started))
 			}
 
@@ -394,8 +412,8 @@ func TestAFewAddressesDoNotTakeAForm(t *testing.T) {
 				running.entry(t, address(number), owner.path, fmt.Sprintf("stranger %d", number))
 			}
 
-			statuses := []int{}
-			for number := range 30 {
+			statuses := make([]int, 0, many)
+			for number := range many {
 				statuses = append(statuses, running.entry(t, guest(number), owner.path, fmt.Sprintf("honest %d", number)))
 			}
 
@@ -408,7 +426,7 @@ func TestAFewAddressesDoNotTakeAForm(t *testing.T) {
 			}
 
 			expected(t, name+", entries of others", statuses, http.StatusSeeOther)
-			t.Logf("%s, others that are not suspected: %d of %d", name, 30-suspected, 30)
+			t.Logf("%s, others that are not suspected: %d of %d", name, many-suspected, many)
 
 			if suspected > 0 {
 				t.Errorf("%d honest entries are suspected", suspected)
@@ -547,15 +565,16 @@ func TestSlowBodiesDoNotStopOtherVisitors(t *testing.T) {
 	stop := each(200, func(number int) {
 		conn := begin(t, running, owner.path, pairs+fmt.Sprintf("X-Forwarded-For: 198.%d.%d.%d\r\n", 18+number>>16&1, number>>8&255, number&255), 1000, 1)
 		if conn != nil {
-			linger(t, conn, nil)
+			linger(conn)
+			shut(t, conn)
 		}
 	})
 
 	time.Sleep(3 * time.Second)
 
-	attacked, untouched, pages := []int{}, []int{}, []int{}
+	attacked, untouched, pages := make([]int, 0, many), make([]int, 0, many), make([]int, 0, many)
 
-	for number := range 30 {
+	for number := range many {
 		attacked = append(attacked, running.entry(t, guest(number), owner.path, strconv.Itoa(number)))
 		untouched = append(untouched, running.entry(t, guest(number), other, strconv.Itoa(number)))
 		pages = append(pages, get(t, owner.client, running.address+"/").status)

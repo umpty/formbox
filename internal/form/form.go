@@ -228,14 +228,9 @@ func (r *reader) part(part *multipart.Part) error {
 		return nil
 	}
 
-	limit := int64(math.MaxInt64)
-	if !about.isFile {
-		limit = int64(r.limits.Text-r.text) + 1
-	}
-
-	content, err := io.ReadAll(io.LimitReader(part, limit))
+	content, err := r.content(part, about.isFile)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrBroken, err)
+		return err
 	}
 
 	if !about.isFile {
@@ -258,6 +253,21 @@ func (r *reader) part(part *multipart.Part) error {
 	r.form.Files = append(r.form.Files, File{Field: name, Name: file, Type: mediaType(part.Header.Get("Content-Type")), Content: content})
 
 	return nil
+}
+
+// content reads a part. Of a text no more than what is refused anyway.
+func (r *reader) content(part io.Reader, file bool) ([]byte, error) { //nolint:revive // it is what the part is
+	limit := int64(r.limits.Text-r.text) + 1
+	if file {
+		limit = math.MaxInt64
+	}
+
+	content, err := io.ReadAll(io.LimitReader(part, limit))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBroken, err)
+	}
+
+	return content, nil
 }
 
 // about is what the header of a part says.

@@ -120,7 +120,7 @@ The line with `X-Forwarded-For` matters: formbox limits how much one visitor can
 
 After sending, the visitor goes to the page that you set for the form, or to a page of formbox that thanks him in Dutch, English, French, German, Italian, Polish, Portuguese or Spanish, as his browser asks for.
 
-When an entry cannot be stored, because the disk is full or too much comes in at once, the visitor gets a page with what he wrote and a button to send it again. Files have to be chosen again.
+When an entry cannot be stored, because it is too large, the disk is full or too much comes in at once, the visitor gets a page with what he wrote and a button to send it again. Files have to be chosen again.
 
 Two fields change the answer. They are not stored:
 
@@ -168,7 +168,7 @@ It is signed as [Standard Webhooks](https://www.standardwebhooks.com) says, with
 
 What looks like spam is stored on a list of its own, with the reasons, and nothing is thrown away. No mail goes out for each of these entries, but a mail once a day says how many there are. `No spam` moves one to the others and sends it.
 
-An entry is suspected when the hidden field is filled in, when it comes from a site that is not in the settings of the form, when it has a word of your list, when a form suddenly gets far more than usual, or when its text and its headers have enough of what spam has. Nobody else is asked, and the visitor has nothing to solve.
+An entry is suspected when the hidden field is filled in, when it comes from a site that is not in the settings of the form, when it has a word of your list, when somebody sends many while the form gets more than usual, or when its text and its headers have enough of what spam has. Nobody else is asked, and the visitor has nothing to solve.
 
 On public collections of messages the filter found between 45 and 73 percent of the spam by the text alone, and suspected 41 of 18,136 normal messages, and none of 7,812 questions in 12 languages. It knows advertising in English and Russian, and little in other languages. [How it works and how it was measured](docs/spam.md).
 
@@ -176,7 +176,7 @@ On public collections of messages the filter found between 45 and 73 percent of 
 
 - Entries stay as long as you set for the form, 90 days unless you change it. The age is measured by the time that passes and not by the clock, so a clock that is set wrong deletes nothing. While the server is switched off, at most one day counts.
 - When you delete an entry, or its time is over, its text is overwritten in the database and gone from its journal. Backups and mail that was sent still have it, and so may the disk below, as with any file.
-- The network address of a visitor is not stored, not even in the log, unless you tick it for a form. To limit how much one visitor sends, it is held in memory for a while.
+- The network address of a visitor is not stored, not even in the log, unless you tick it for a form. To limit how much one visitor sends, it is held in memory for a while. The networks that you sign in from are stored for 90 days, so that nobody who guesses passwords keeps you out.
 - The same content twice within ten minutes, by a second click, is one entry that says so.
 - A form takes files when you tick it. The whole entry with its files is in the database, so one backup has everything.
 - What was refused is counted on the page of the form, with the reason. [The table of shares](docs/architecture.md#shares) has every limit.
@@ -198,7 +198,7 @@ Every option of `formbox serve` is also a variable. An option wins.
 | `FORMBOX_SMTP_PASSWORD` | | | Password to sign in with |
 | `FORMBOX_SMTP_PASSWORD_FILE` | | | File that holds the password, instead |
 | `FORMBOX_MAIL_FROM` | `--mail-from` | | Address that mail comes from |
-| `FORMBOX_RATE` | `--rate` | `10` | Entries per minute for each form in the long run, six minutes of it at once. Up to ten times as many are stored as suspected |
+| `FORMBOX_RATE` | `--rate` | `10` | Entries per minute for each form in the long run, six minutes of it at once. What comes beyond that is suspected, but never the first three entries of a visitor in an hour |
 | `FORMBOX_MAX_UPLOAD` | `--max-upload` | `10M` | Largest size of all files of an entry, up to 100M |
 | `FORMBOX_MAX_STORAGE` | `--max-storage` | `10G` | Refuse entries when the data is this large, 0 for no limit |
 | `FORMBOX_MIN_FREE` | `--min-free` | `256M` | Refuse entries when the disk has less free than this. The rest is what deleting needs, which on a full disk fails and says so |

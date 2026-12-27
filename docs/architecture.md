@@ -16,15 +16,15 @@ One process, one SQLite file. It talks to:
 | `internal/spam` | Saying why an entry looks like spam | `form` |
 | `internal/learn` | Making the table of words, and measuring the filter. Not in the program | `spam` |
 | `internal/visible` | Showing text of strangers without letters that deceive | |
-| `internal/visitor` | Telling who asks, behind a proxy or not | |
-| `internal/share` | Dividing memory and places among bodies on their way | |
-| `internal/door` | Limiting connections | |
+| `internal/visitor` | Telling who asks, behind a proxy or not, and counting what he and the networks around him use | |
+| `internal/share` | Dividing memory among bodies on their way | |
+| `internal/door` | Limiting connections, and choosing who goes when there are too many | |
 | `internal/guard` | Deciding which addresses may be connected to | |
 | `internal/store` | The file: schema, migrations, every query, the queue, retention, erasing | `form` and `spam` for their types |
 | `internal/post` | Taking an entry: limits, storing, the answer to the visitor | `store`, `form`, `spam`, `share`, `door`, `visitor` |
 | `internal/mail` | Writing a mail and handing it to a server | |
 | `internal/send` | Emptying the queue: mail, webhooks, retries | `store`, `mail`, `guard`, `visible` |
-| `internal/web` | Sign in, the pages, exports | `store`, `send` for the payload, `mail`, `visible` |
+| `internal/web` | Sign in, the pages, exports | `store`, `send` for the payload, `mail`, `visible`, `visitor` |
 | `internal/server` | Settings, wiring, start and stop | all of them |
 | `cmd/formbox` | Arguments and exit codes | `server`, `store`, `web` |
 
@@ -61,12 +61,12 @@ Durability: write ahead log with `synchronous=FULL`, on macOS with `fullfsync`, 
 ### An entry arrives
 
 1. The key in the path is looked up. Unknown: 404, and nothing is kept.
-2. The visitor gets one of his places at this form, and the body takes a place and memory from the share of the form while it arrives.
+2. A body of up to 16 KB is read and takes nothing but its connection. A larger one waits for memory from the share of the visitor at this form, and keeps its connection from then on.
 3. The body is taken apart. The fields that start with `_next`, `_lang` and `_website` are taken out.
-4. The visitor pays from his own rate, then the form from its own. An entry beyond the usual rate of a form is suspected, and one far beyond it refused.
-5. The filter gives the reasons for a suspicion.
+4. The filter gives the reasons for a suspicion.
+5. The visitor pays from his own rate. His first entries are never suspected because the form is busy. Further ones pay from the rate of the form, and are suspected beyond it. What is suspected anyway has a rate of its own.
 6. Entry, files and deliveries are written in one transaction, if the storage has room for them. The same content within ten minutes only adds to the count of the first copy.
-7. After the commit the visitor is sent on to the page of the owner or to a page that thanks him, so that a reload does not send the form again. Any fault before that answers with the text that he wrote, in a form that sends it again.
+7. After the commit the visitor is sent on to the page of the owner or to a page that thanks him, so that a reload does not send the form again. Any fault before that answers with the text that he wrote, in a form that sends it again. The rest of the body is read first, because many browsers show a broken connection when the answer comes too early.
 
 ### A mail
 
@@ -102,7 +102,7 @@ The next attempt of a delivery is a time on the wall. When the clock goes back, 
 | The spreadsheet of the owner | The export | Internet to desktop | A value that is a formula | A quote in front of everything that a spreadsheet would run |
 | Visitors | `_next`, the answer | Internet | A link that starts at this server and ends somewhere else, or an answer that runs what was sent | Only to sites in the settings of the form. The answers have no scripts, and what they show is escaped. The names of sites are checked before they go into a header |
 | The internal network | The address of a webhook, its DNS, its answers | Owner to network | A webhook that points to, resolves to or redirects to an internal address | The check is on the address of the socket, after resolution, for every attempt. Redirects are not followed, no proxy of the environment is used. Internal addresses need a switch, and link local and metadata addresses stay refused with it |
-| The pages | HTTP | Internet | Guessing the password, foreign sites that post forms, foreign names that point here | Argon2id, limit on attempts for each visitor, sessions on the server, cookies that scripts cannot read, check of the origin, only the configured host name is served |
+| The pages | HTTP | Internet | Guessing the password, keeping the owner from signing in, foreign sites that post forms, foreign names that point here | Argon2id, limit on attempts for each visitor and the networks around him, a turn of its own for networks that the owner signed in from, sessions on the server, cookies that scripts cannot read, check of the origin, only the configured host name is served |
 | Secrets | Pages, logs | | The password of the mail server or a signing secret is seen | The password is only read from the environment or a file. A signing secret is shown once. Logs hold no text of entries, no secrets and no addresses of visitors |
 | The privacy of visitors | The files, the logs | | Addresses and old entries that nobody needs | No address is stored unless the form asks for it. Rates are kept in memory only. Retention for each form, and deleting that reaches the files |
 
@@ -110,33 +110,38 @@ Out of scope: an attacker who can read the files of the user that runs the serve
 
 ## Shares
 
-Nobody knows who fills in a form, so every visitor is a stranger. Nothing that is shared is taken by a request before it is known which form it belongs to, and what one form or one visitor can take leaves room for others.
+Nobody knows who fills in a form, so every visitor is a stranger. Nothing that is shared is taken by a request before it is known who it belongs to, and what one form or one visitor can take leaves room for others.
 
 | Shared | All of it | What one form can take | What one visitor can take | What is kept apart |
 |---|---|---|---|---|
-| Connections | 2000 | 500, one for each body | 4 for each form, and any that nobody needs: when all are taken, the one goes that nobody has claimed for the longest time, after a second | 250 for signed-in browsers |
+| Connections | 2000 | Any, until somebody needs one. Then the oldest goes that nobody has claimed, of the address with the most of them | The same | Claimed ones: 250 for signed-in browsers, and bodies that got memory, at most 1024 |
 | Heads of requests | 16 KB for each connection, 10 seconds | | | |
-| Places for bodies | 1000 | 500. When they are taken, the slowest body older than a second goes | 4 for each form | The other half |
-| Memory for bodies | 128 MB, or four of the largest | A half, by the same rule. It is taken as the body arrives | | The other half |
-| Time for a body | | | 10 seconds, and one more for each 32 KB that came, up to 60 | |
+| Bodies of up to 16 KB, unfinished | | Nothing but the connection | The same. On the pages the oldest of 16 goes for the next | |
+| Memory for larger bodies | 128 MB, or four of the largest | Three quarters | Two thirds of that. It is taken for the length that was announced, once 16 KB came. A body counts for at least 128 KB. Whoever holds the least gets it first, then the smaller body. A body goes when it is in the way and was too slow for a second: under 32 KB a second, or so slow that it would not be there in 3 minutes | Room for one of the largest bodies of another visitor, and for one at another form |
+| Time for a body | | | 10 seconds, and one more for each 32 KB that came, up to 3 minutes. Waiting for memory comes on top, up to 30 seconds | |
 | Size of an entry | 256 KB of text, 200 fields, 20 files, `--max-upload` for all files | | | |
-| What comes after an entry got too large | | | 256 MB, in its place and at the same speed. It is thrown away, but some browsers show no answer before they have sent everything | |
-| Rate | | `--rate` a minute, six minutes of it at once. Up to ten times as much is stored as suspected | 10 at once, then one every 10 seconds, for each form | What a form gets is its own |
-| Storage | `--max-storage` | A half. An eighth for what is suspected | What the rates let through | An eighth for suspected entries of others: all of them get a quarter |
+| What comes after an entry was refused | | | 256 MB, at the same speed. It is thrown away. Up to 1 MB of text goes back | |
+| Rate | | First entries: ten times `--rate`. Further ones: `--rate` a minute, and beyond that they are suspected. Suspected ones: ten times `--rate`. Six minutes of each at once | 10 at once, then one every 10 seconds, for each form. Three in an hour are first entries | Each of the three rates |
+| Storage | `--max-storage` | A half. An eighth for what is suspected | Ten of the largest entries in a day, or 1/32 of the storage when that is less | An eighth for suspected entries of others: all of them get a quarter |
 | Free space between two looks at the disk, a second | A half of what is free above `--min-free`, because the journal needs as much again | What is stored counts, what is refused does not | | |
 | Writing to the disk | One writer | As much as the rates let through, and refusals as one row for each reason every five seconds | | |
 | Mail | 4 on their way | One at a time, 30 an hour, then summaries | | |
 | Webhooks | 8 on their way, 15 seconds each | One at a time | | |
-| Places for visitors of the pages without a session | 250 | | All of them, for 10 seconds. The slowest goes | |
-| Checking a password | One at a time | | 10 tries a minute. An IPv6 network of 64 bits is one visitor | A turn and tries for the signed-in |
+| Checking a password | One at a time, with 64 who wait. Who tried the least goes first | | 10 tries a minute | A turn and tries for the signed-in, and for the networks that the owner signed in from |
 
-A visitor is told apart by his address. Behind a proxy that is the last address in `X-Forwarded-For`. When the proxy sends none, all visitors look like one: then the limits for one visitor are off, those of the form stay, and the settings page says so.
+A visitor is an IPv4 address or an IPv6 network of 64 bits. An IPv6 network of 56 bits gets as much as two visitors together, and one of 48 bits as much as four, because a customer can have all of it. For memory the network of 56 bits is one visitor. Behind a proxy the address is the last one in `X-Forwarded-For`. When the proxy sends none, all visitors look like one: then the limits for one visitor are off, those of the form stay, and the settings page says so.
 
-What stays with strangers: many addresses together can use up the rate of one form. Its honest visitors are then on the list of suspected entries, or get their text back. And somebody who opens thousands of new connections each second, from many machines, needs a proxy or a firewall in front.
+`scripts/strangers.sh <commit>` attacks a version of the program from outside and counts what others still get done.
+
+These stay with strangers:
+
+- Many addresses together. Two of them can hold the memory of a form when their bodies keep coming, at about half a megabyte a second. Larger uploads then wait and get a page that asks to try again. Entries of up to 16 KB are not affected.
+- As many as send ten times `--rate` in first entries, each from another address, use up the first entries of a form. The next ones are suspected, or get their text back.
+- New connections in such numbers that 2000 of them come before a small request is complete, which is 20,000 a second when the visitor is 100 ms away. That needs a firewall in front.
 
 ## Constraints
 
-Linux, macOS and Windows, on x86-64 and ARM64. The budgets are in [brief.md](brief.md#budgets), measured on a Linux worker of GitHub. Thirty visitors who send 9 MB of files each at the same moment took it to 340 MB of memory.
+Linux, macOS and Windows, on x86-64 and ARM64. The budgets are in [brief.md](brief.md#budgets), measured on a Linux worker of GitHub.
 
 ## Design tokens
 

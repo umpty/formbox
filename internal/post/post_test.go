@@ -593,7 +593,7 @@ func TestOneVisitorDoesNotFillTheStorage(t *testing.T) {
 	world := start(t, 1000)
 	owner := world.form(t, func(one *store.Form) { one.Uploads = true })
 
-	send := func(visitor int, size int) int {
+	send := func(visitor, size int) int {
 		var body bytes.Buffer
 
 		writer := multipart.NewWriter(&body)
