@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	visitor = "ann@example.org"
+	visitor  = "ann@example.org"
+	password = "geheim"
 )
 
 func server(fake *mailtest.Server, security mail.Security) *mail.Server {
@@ -48,7 +49,7 @@ func TestSendsOverEncryptedConnections(t *testing.T) {
 
 	fake := mailtest.Start(t, "STARTTLS\nAUTH LOGIN PLAIN")
 	sender := server(fake, mail.StartTLS)
-	sender.User, sender.Password = "me", "geheim"
+	sender.User, sender.Password = "me", password
 
 	assert.OK(t, sender.Send(t.Context(), message()))
 
@@ -67,7 +68,7 @@ func TestSignsInPlainly(t *testing.T) {
 
 	fake := mailtest.Start(t, "STARTTLS\nAUTH PLAIN LOGIN")
 	sender := server(fake, mail.StartTLS)
-	sender.User, sender.Password = "me", "geheim"
+	sender.User, sender.Password = "me", password
 
 	assert.OK(t, sender.Send(t.Context(), message()))
 

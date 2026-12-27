@@ -35,7 +35,7 @@ func TestTalksToARealServer(t *testing.T) { //nolint:paralleltest // one mailbox
 	roots := x509.NewCertPool()
 	assert.True(t, "a certificate", roots.AppendCertsFromPEM([]byte(read("cert.pem"))))
 
-	const plain, starting, encrypted = "2525", "2587", "2465"
+	const plain, starting, encrypted, here = "2525", "2587", "2465", "localhost"
 
 	number := 0
 
@@ -45,15 +45,15 @@ func TestTalksToARealServer(t *testing.T) { //nolint:paralleltest // one mailbox
 		roots                      *x509.CertPool
 		problem                    string
 	}{
-		{"STARTTLS", "localhost", starting, "geheim", mail.StartTLS, roots, ""},
-		{"TLS", "localhost", encrypted, "geheim", mail.TLS, roots, ""},
-		{"a wrong password", "localhost", starting, "wrong", mail.StartTLS, roots, "sign in: 535"},
-		{"a wrong password over TLS", "localhost", encrypted, "wrong", mail.TLS, roots, "sign in: 535"},
-		{"no password", "localhost", starting, "", mail.StartTLS, roots, "recipient: "},
-		{"a certificate that nobody signed", "localhost", starting, "geheim", mail.StartTLS, nil, "encryption: tls: failed to verify certificate"},
-		{"a certificate that nobody signed over TLS", "localhost", encrypted, "geheim", mail.TLS, nil, "tls: failed to verify certificate"},
-		{"a certificate for another name", "127.0.0.1", starting, "geheim", mail.StartTLS, roots, "encryption: tls: failed to verify certificate"},
-		{"no STARTTLS", "localhost", plain, "geheim", mail.StartTLS, roots, "offers no STARTTLS"},
+		{"STARTTLS", here, starting, password, mail.StartTLS, roots, ""},
+		{"TLS", here, encrypted, password, mail.TLS, roots, ""},
+		{"a wrong password", here, starting, "wrong", mail.StartTLS, roots, "sign in: 535"},
+		{"a wrong password over TLS", here, encrypted, "wrong", mail.TLS, roots, "sign in: 535"},
+		{"no password", here, starting, "", mail.StartTLS, roots, "recipient: "},
+		{"a certificate that nobody signed", here, starting, password, mail.StartTLS, nil, "encryption: tls: failed to verify certificate"},
+		{"a certificate that nobody signed over TLS", here, encrypted, password, mail.TLS, nil, "tls: failed to verify certificate"},
+		{"a certificate for another name", "127.0.0.1", starting, password, mail.StartTLS, roots, "encryption: tls: failed to verify certificate"},
+		{"no STARTTLS", here, plain, password, mail.StartTLS, roots, "offers no STARTTLS"},
 	} {
 		number++
 

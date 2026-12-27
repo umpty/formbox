@@ -131,7 +131,7 @@ func TestOneLinkIsOneClue(t *testing.T) {
 	t.Parallel()
 
 	for _, text := range []string{
-		"https://wa.me/31612345678", "https://bit.ly/3xYzAbC", "https://bit.ly/3xYzAbC https://bit.ly/3xYzAbC", "a.example.com b.example.com c.example.com d.example.com e.example.com",
+		"https://wa.me/31612345678", "https://bit.ly/3xYzAbC", "https://bit.ly/3xYzAbC, https://bit.ly/3xYzAbC", "a.example.com b.example.com c.example.com d.example.com e.example.com",
 		`<a href="https://bit.ly/3xYzAbC">https://bit.ly/3xYzAbC</a>`,
 	} {
 		assert.Equal(t, text, len(judge(nameField, text, messageField, text)), 1)
