@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,34 +113,43 @@ func TestLeavesDifficultMessagesAlone(t *testing.T) {
 	assert.Equal(t, "messages", count, 200)
 }
 
-// The table takes these customers for sellers, and is as sure as it gets. That has to stay below the limit, also from a
-// browser that hides the site.
-func TestWordsNeverSuffice(t *testing.T) {
+// Customers who cannot sign in or whose order did not come, in ten languages. The table is sure that some of them sell
+// something.
+func TestLeavesReportsOfCustomersAlone(t *testing.T) {
 	t.Parallel()
 
-	for _, text := range []string{
-		"I can not login to my account on your shop. When I click the login link https://shop.example/login I get an error. Please check my account.",
-		"Please check the login of your online shop. My password is not accepted: https://shop.example/account/login",
-		"Your new online shop is great, but the login at https://shop.example/login fails for me. I want to use my free discount code and order now",
-	} {
-		assert.True(t, "the table is sure", spam.Likely(spam.Fold(text)) >= 0.9)
+	var reports []string
 
-		clues := judge(nameField, "Ann Lee", "email", "ann@example.org", "phone", "+31 6 12345678", messageField, text)
+	assert.OK(t, json.Unmarshal(assert.Must(os.ReadFile(filepath.Join("testdata", "reports.json")))(t), &reports))
+
+	sure := 0
+
+	for _, text := range reports {
+		if spam.Likely(spam.Fold(text)) >= 0.9 {
+			sure++
+		}
+
+		clues := judge(nameField, "Ann Lee", "email", "ann@example.org", messageField, text)
 		if spam.Sum(clues)+2 >= spam.Enough {
 			t.Errorf("%d points for %q: %v", spam.Sum(clues), text, clues)
 		}
 	}
+
+	assert.True(t, "some of them are difficult", sure >= 3)
+
+	text := "I can\u2019t log in, earn money online, free cash prize, call now to claim your reward and win https://bit.ly/3xYzAbC"
+	assert.True(t, "with another clue it is suspected", spam.Sum(judge(messageField, text)) >= spam.Enough)
 }
 
-func TestASecondClueMakesAnOffer(t *testing.T) {
+func TestWordsCanSuffice(t *testing.T) {
 	t.Parallel()
 
 	const offer = "Earn money online, free cash prize, call now to claim your reward and win"
 
-	for more, want := range map[string]bool{"": false, " $500": true, " 50 %": true, " 200 eur": true, " @cashking": true, "!!": true, " TODAY ONLY": true, " info@cash.example": false, " 0612345678": false} {
-		clues := judge(messageField, offer+more)
-		assert.Equal(t, offer+more, spam.Sum(clues) >= spam.Enough, want)
-	}
+	alone := judge(messageField, offer)
+	assert.True(t, "an offer", slices.Contains(alone, spam.Certain(spam.Offer)))
+	assert.Equal(t, "a link says nothing new", judge(messageField, offer+" https://cash.example"), alone)
+	assert.True(t, "a trouble alone is no report", spam.Sum(judge(messageField, offer+". Do not miss it, you can not lose")) >= spam.Enough)
 }
 
 func TestPhrasesNeverSuffice(t *testing.T) {

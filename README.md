@@ -172,7 +172,7 @@ What looks like spam is stored on a list of its own, with the reasons, and nothi
 
 An entry is suspected when the hidden field is filled in, when it comes from a site that is not in the settings of the form, when it has a word of your list, when somebody sends many while the form gets more than usual, or when its text and its headers have enough of what spam has. Nobody else is asked, and the visitor has nothing to solve.
 
-On public collections of messages the filter found between 22 and 54 percent of the spam by the text alone, and suspected 24 of 18,136 normal messages, and none of 7,812 questions in 12 languages. An offer in the words of a customer, such as one for search engines without a link, gets through. It knows advertising in English and Russian, and little in other languages. [How it works and how it was measured](docs/spam.md).
+On public collections of messages the filter found between 42 and 73 percent of the spam by the text alone, and suspected 33 of 18,136 normal messages, and none of 7,812 questions in 12 languages. Words that read like advertising can be enough, so now and then an honest entry is on that list. An offer in the words of a customer, such as one for search engines without a link, gets through. It knows advertising in English and Russian, and little in other languages. [How it works and how it was measured](docs/spam.md).
 
 ### What is kept
 
