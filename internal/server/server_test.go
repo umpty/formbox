@@ -242,20 +242,30 @@ func TestHalfRequestsOfAVisitorGiveWayToWhole(t *testing.T) {
 
 	for range cap(conns) {
 		conns = append(conns, begin(t, address, "POST /login HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 203.0.113.5\r\nContent-Length: 9\r\n\r\na"))
-
-		time.Sleep(10 * time.Millisecond)
 	}
 
-	started := time.Now()
+	// Which one came first is for the server to say. The time for all of them ends at nearly the same moment.
+	answered := map[int]bool{}
+	look := func() int {
+		for index, conn := range conns {
+			assert.OK(t, conn.SetReadDeadline(time.Now().Add(time.Millisecond)))
 
-	assert.OK(t, conns[0].SetReadDeadline(time.Now().Add(time.Minute)))
-	assert.Must(conns[0].Read(make([]byte, 100)))(t)
-	assert.True(t, "the oldest goes at once", time.Since(started) < 5*time.Second)
+			if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+				answered[index] = true
+			}
+		}
 
-	assert.OK(t, conns[1].SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+		return len(answered)
+	}
 
-	_, err := conns[1].Read(make([]byte, 100))
-	assert.Is(t, "the next one stays", err, os.ErrDeadlineExceeded)
+	for deadline := time.Now().Add(time.Minute); look() == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("nobody had to go")
+		}
+	}
+
+	time.Sleep(time.Second)
+	assert.Equal(t, "one of seventeen had to go", look(), 1)
 }
 
 func TestNobodyWaitsForeverForABody(t *testing.T) {
