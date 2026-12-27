@@ -4,8 +4,6 @@
 
 Self hosted endpoint for the forms of static sites that stores every entry, sends it on and gives it back when it cannot.
 
-Not released yet.
-
 ## Install and update
 
 As a container, with this `compose.yaml`:
