@@ -15,13 +15,13 @@ import (
 const Enough = 10
 
 const (
-	certain = 10
-	almost  = 8
-	strong  = 6
-	medium  = 4
-	weak    = 2
+	certain  = 10
+	stronger = 7
+	strong   = 6
+	medium   = 4
+	weak     = 2
 
-	manyLinks    = 3
+	manyLinks    = 5
 	fewWords     = 12
 	shortValue   = 100
 	fewNames     = 2
@@ -63,6 +63,7 @@ const (
 	Program   = "not a browser"
 	Link      = "link"
 	Links     = "many links"
+	Anchor    = "link in HTML"
 	NameLink  = "link in a short field"
 	Bare      = "little else than a link"
 	Shortened = "shortened link"
@@ -137,6 +138,8 @@ func Judge(message *Message) []Clue {
 
 type judge struct {
 	clues []Clue
+	// named is set when a link is where it has no place.
+	named bool
 }
 
 // found notes a clue once, however often it occurs.
@@ -158,7 +161,7 @@ func (j *judge) field(field form.Field, fields int) {
 		return
 	}
 
-	j.found(!isMessage(field.Name) && len(links(Fold(field.Value))) > 0, NameLink, strong)
+	j.named = j.named || !isMessage(field.Name) && len(links(Fold(field.Value))) > 0
 
 	if words := strings.Fields(field.Value); len(words) <= fewNames && !strings.ContainsAny(field.Value, "@:/.") {
 		j.found(isRandom(words), Random, strong)
@@ -203,25 +206,43 @@ func (j *judge) letters(text string) {
 }
 
 func (j *judge) text(text string) {
-	found := links(text)
-
 	j.found(markup(text), Markup, certain)
-	j.found(len(found) >= manyLinks, Links, strong)
-	j.found(len(found) > 0 && len(found) < manyLinks, Link, weak)
-	j.found(slices.ContainsFunc(found, isShortened), Shortened, medium)
-	j.found(len(found) > 0 && len(strings.Fields(text)) <= fewWords, Bare, medium)
+	j.links(text)
 	j.advertising(text)
 }
 
-// advertising looks for what forms are spammed with, and at the words in general.
+// links notes one clue about all links together, the worst one. A link is no more suspicious because there are many ways
+// to describe it.
+func (j *judge) links(text string) {
+	found := links(text)
+
+	switch {
+	case j.named:
+		j.found(true, NameLink, strong)
+	case anchored(text):
+		j.found(true, Anchor, stronger)
+	case len(found) == 0:
+	case len(found) >= manyLinks:
+		j.found(true, Links, strong)
+	case slices.ContainsFunc(found, isShortened):
+		j.found(true, Shortened, medium)
+	case len(strings.Fields(text)) <= fewWords:
+		j.found(true, Bare, medium)
+	default:
+		j.found(true, Link, weak)
+	}
+}
+
+// advertising looks for what forms are spammed with, and at the words in general. Customers ask about the same things, so
+// the phrases never suffice, not even with a browser that says little.
 func (j *judge) advertising(text string) {
 	switch count := topics(text); {
 	case count >= manyTopics:
-		j.found(true, Topic, certain)
+		j.found(true, Topic, strong)
 	case count > 1:
-		j.found(true, Topic, almost)
-	case count > 0:
 		j.found(true, Topic, medium)
+	case count > 0:
+		j.found(true, Topic, weak)
 	default:
 	}
 
