@@ -1,6 +1,7 @@
 package post_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -109,11 +110,18 @@ func bodies() share.Limits {
 func start(t *testing.T, rate int) *world {
 	t.Helper()
 
+	return startWith(t, rate, bodies())
+}
+
+// startWith divides the memory in another way.
+func startWith(t *testing.T, rate int, limits share.Limits) *world {
+	t.Helper()
+
 	world := &world{now: time.Now()}
 	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), Now: world.clock}))(t)
 	//nolint:gosec // these tokens are colors
 	world.post = assert.Must(post.New(failing{world.store, world}, &post.Options{
-		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Share: bodies()},
+		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Share: limits},
 		Public: public, Tokens: "/static/tokens.css", Style: "/static/style.css", Log: slog.New(slog.DiscardHandler), Now: world.clock,
 	}))(t)
 	world.Server = httptest.NewServer(world.post)
@@ -580,13 +588,51 @@ func TestWhatIsSuspectedAnywayDoesNotUseTheRate(t *testing.T) {
 	owner := world.form(t, nil)
 
 	for number := range 50 {
-		world.send(t, owner, with(nil, number*250), "n", strconv.Itoa(number), "_website", "x")
+		world.send(t, owner, with(nil, number%5*250), "n", strconv.Itoa(number), "_website", "x")
 	}
 
 	for number := range 9 {
 		world.send(t, owner, with(nil, 100*250), "honest", strconv.Itoa(number))
 		assert.Equal(t, "the entries of somebody who sends some", world.latest(t).State, store.New)
 	}
+}
+
+// Whoever has to go because of others sees that, and what he wrote, after all that he sent.
+func TestAnswersWhenThereIsNoMemory(t *testing.T) {
+	t.Parallel()
+
+	limits := bodies()
+	limits.Memory, limits.Wait = 100<<10, time.Millisecond
+
+	world := startWith(t, 10, limits)
+	owner := world.form(t, func(one *store.Form) { one.Uploads = true })
+
+	for range 10 {
+		var body bytes.Buffer
+
+		writer := multipart.NewWriter(&body)
+		assert.OK(t, writer.WriteField("name", "Ann"))
+
+		part := assert.Must(writer.CreateFormFile("doc", "a.bin"))(t)
+		assert.Must(part.Write(make([]byte, 1<<20+500<<10)))(t)
+		assert.OK(t, writer.Close())
+
+		// A browser reads nothing before it has sent everything.
+		conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", world.Listener.Addr().String()))(t)
+		_, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s",
+			post.Prefix+owner.Key, writer.FormDataContentType(), body.Len(), body.String())
+		assert.OK(t, err)
+
+		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		assert.OK(t, err)
+
+		text := assert.Must(io.ReadAll(response.Body))(t)
+		assert.OK(t, errors.Join(response.Body.Close(), conn.Close()))
+		assert.Equal(t, "status", response.StatusCode, http.StatusTooManyRequests)
+		assert.Contains(t, string(text), `value="Ann"`)
+	}
+
+	assert.Contains(t, world.refused(t), post.TooMany+" 10")
 }
 
 func TestOneVisitorDoesNotFillTheStorage(t *testing.T) {

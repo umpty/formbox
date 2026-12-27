@@ -593,7 +593,7 @@ func TestAWrongClockAtTheStartAddsNoAge(t *testing.T) {
 			assert.Equal(t, name+", all are there", len(assert.Must(world.List(t.Context(), &store.Filter{}, 0, 100))(t)), 9)
 			assert.Equal(t, name+", none is older than it is", assert.Must(world.Expiring(t.Context(), owner.ID, 1))(t), 0)
 
-			world.wait(8 * day)
+			world.wait(7*day + time.Hour)
 			assert.Must(world.KeepTime(t.Context()))(t)
 			assert.Must(world.Clean(t.Context()))(t)
 			assert.Equal(t, name+", and they go in time", world.titles(t, &store.Filter{}), "")

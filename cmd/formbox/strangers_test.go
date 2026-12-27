@@ -498,7 +498,7 @@ func TestUnfinishedUploadsDoNotStopSlowOnes(t *testing.T) {
 
 	const large = 9900 << 10
 
-	conns := make([]net.Conn, 0, 6)
+	conns := make([]net.Conn, 0, 12)
 
 	defer func() { hangUp(t, conns) }()
 
@@ -508,7 +508,7 @@ func TestUnfinishedUploadsDoNotStopSlowOnes(t *testing.T) {
 
 	time.Sleep(2 * time.Second)
 
-	kind, body := upload(t, "a photo", 3<<20)
+	kind, body := upload(t, "a photo", 7<<20)
 	statuses := together(4, func(number int) int {
 		status, text := running.ask(t, request{guest(number), owner.path, kind, slow{bytes.NewReader(body), 300 << 10}, len(body)})
 		if status != http.StatusSeeOther {
