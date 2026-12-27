@@ -1,7 +1,7 @@
 // Package spam says why an entry looks like spam. It asks nobody else and looks at nothing but the entry itself.
 //
-// Every clue has points, and an entry with enough of them is suspected. A clue that also fits honest people never
-// suffices alone, because a wrong suspicion costs more than a piece of spam in the inbox.
+// Every clue has points, and an entry with enough of them is suspected. A clue that also fits honest people does not
+// suffice alone, because a wrong suspicion costs more than a piece of spam in the inbox. The words are the exception.
 package spam
 
 import (
@@ -19,7 +19,6 @@ const (
 	stronger = 7
 	strong   = 6
 	medium   = 4
-	pushy    = 3
 	weak     = 2
 
 	manyLinks    = 5
@@ -34,9 +33,6 @@ const (
 	manyPictures = 4
 	loudLetters  = 30
 	loudShare    = 5
-	loudSigns    = 2
-	loudWords    = 2
-	loudWord     = 3
 	manyTopics   = 3
 	reading      = 64 << 10
 
@@ -73,7 +69,6 @@ const (
 	Shortened = "shortened link"
 	Offer     = "reads like advertising"
 	Half      = "reads a little like advertising"
-	Pushy     = "amounts, handles or shouting"
 	Topic     = "what forms are spammed with"
 	Random    = "random letters"
 	Mixed     = "mixed alphabets"
@@ -135,7 +130,7 @@ func Judge(message *Message) []Clue {
 		}
 
 		judge.letters(all)
-		judge.text(joined(message.Fields, func(name string) bool { return !asksForLink(name) }))
+		judge.text(Fold(joined(message.Fields, func(name string) bool { return !asksForLink(name) })))
 	}
 
 	return judge.clues
@@ -211,20 +206,17 @@ func (j *judge) letters(text string) {
 }
 
 func (j *judge) text(text string) {
-	folded := Fold(text)
-
-	j.found(markup(folded), Markup, certain)
-	j.links(folded, j.offer(text, folded))
-	j.phrases(folded)
+	j.found(markup(text), Markup, certain)
+	j.links(text, j.words(text))
+	j.phrases(text)
 }
 
-// offer looks at the words. They never suffice, however sure the table is, because it also takes a customer for a seller
-// now and then. It needs something else that sellers do, or another clue.
-func (j *judge) offer(text, folded string) (found bool) {
-	switch likely := Likely(folded); {
-	case likely >= surely:
-		j.found(true, Offer, stronger)
-		j.found(isPushy(text, folded), Pushy, pushy)
+// words looks at what the text says, and tells whether that reads like advertising. When the table is sure, that is
+// enough alone, because most spam has nothing else. A customer who reports a problem needs another clue.
+func (j *judge) words(text string) (offered bool) {
+	switch likely := Likely(text); {
+	case likely >= surely && !isReport(text):
+		j.found(true, Offer, certain)
 	case likely >= probably:
 		j.found(true, Offer, strong)
 	case likely >= maybe:

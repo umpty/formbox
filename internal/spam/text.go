@@ -1,7 +1,6 @@
 package spam
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -148,33 +147,6 @@ func isShortened(link string) bool {
 
 	return path && isOneOf(host, "bit.ly", "t.me", "tinyurl.com", "goo.gl", "cutt.ly", "is.gd", "rebrand.ly", "t.co", "telegra.ph",
 		"clck.ru", "ow.ly", "shorturl.at", "rb.gy", "s.id", "vk.cc")
-}
-
-var (
-	amounts = regexp.MustCompile(`[$\x{20ac}\x{a3}\x{20bd}\x{20b9}] ?\d|\d[\d.,]* ?(?:[$\x{20ac}\x{a3}\x{20bd}\x{20b9}%]|\x{440}\x{443}\x{431}|\x{442}\x{44b}\x{441}|usd|eur|dollar|pound)`)
-	handles = regexp.MustCompile(`(?:^|[^\w.])@[a-z]\w{3,}`)
-)
-
-// isPushy finds an amount of money or a percentage, a handle to write to, and shouting. Telephone numbers and links do
-// not count, because customers leave them all the time.
-func isPushy(text, folded string) bool {
-	return amounts.MatchString(folded) || handles.MatchString(folded) || isShouting(text)
-}
-
-func isShouting(text string) bool {
-	if strings.Count(text, "!") >= loudSigns {
-		return true
-	}
-
-	loud := 0
-
-	for word := range strings.FieldsFuncSeq(text, func(letter rune) bool { return !unicode.IsLetter(letter) }) {
-		if utf8.RuneCountInString(word) >= loudWord && strings.ToUpper(word) == word && strings.ToLower(word) != word {
-			loud++
-		}
-	}
-
-	return loud >= loudWords
 }
 
 // isRandom finds names such as xKqLwRtYbNv, which programs fill in and no language has.
