@@ -65,6 +65,8 @@ func (s *Store) cleanable(ctx context.Context) ([]int64, error) {
 // remove deletes what is too old. What nobody has seen, as far as is known, is counted and named, so that it does not
 // vanish without a word.
 func (s *Store) remove(ctx context.Context, ids []int64) (unsent []Lost, err error) {
+	var gone []string
+
 	err = s.transaction(ctx, func(transaction *sql.Tx) error {
 		for _, id := range ids {
 			one, failure := s.unseen(ctx, transaction, id)
@@ -76,15 +78,25 @@ func (s *Store) remove(ctx context.Context, ids []int64) (unsent []Lost, err err
 				unsent = append(unsent, *one)
 			}
 
-			if failure := deleteEntry(ctx, transaction, id); failure != nil {
+			uid, failure := deleteEntry(ctx, transaction, id)
+			if failure != nil {
 				return failure
+			}
+
+			if uid != "" {
+				gone = append(gone, uid)
 			}
 		}
 
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 
-	return unsent, err
+	s.Deleted(gone)
+
+	return unsent, nil
 }
 
 // unseen counts an entry when it was neither sent nor marked as done, and returns its name.

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/umpty/formbox/internal/mail"
+	"github.com/umpty/formbox/internal/post"
 )
 
 const (
@@ -67,6 +68,7 @@ func SettingList() []Setting {
 		{"rate", "FORMBOX_RATE", "10", "entries per minute that a form takes in the long run, before it suspects those who send many"},
 		{"max-upload", "FORMBOX_MAX_UPLOAD", "10M", "largest size of all files of an entry, up to 100M"},
 		{"max-storage", "FORMBOX_MAX_STORAGE", "10G", "refuse entries when the data is this large, 0 for no limit"},
+		{"visitor-storage", "FORMBOX_VISITOR_STORAGE", "", "what one network address can store in a day, 0 for no limit (default by --max-upload and --max-storage, see the README)"},
 		{"min-free", "FORMBOX_MIN_FREE", "256M", "refuse entries when the disk has less free than this"},
 		{"insecure-http", "FORMBOX_INSECURE_HTTP", "false", "allow a public address without https"},
 	}
@@ -99,7 +101,9 @@ type Settings struct {
 	MaxUpload  int64
 	Rate       int
 	MaxStorage int64
-	MinFree    int64
+	// VisitorStorage is how much one visitor can store in a day, as post.Limits has it.
+	VisitorStorage int64
+	MinFree        int64
 	// CleanEvery is the time between two looks for entries that are too old. It is no option.
 	CleanEvery time.Duration
 	// Connections is how many are open at once. It is no option.
@@ -120,6 +124,7 @@ func Parse(text func(option string) string) (*Settings, error) {
 		{"listen", checkListen},
 		{"max-upload", into(&settings.MaxUpload, sizeWithin(1, largestUpload))},
 		{"max-storage", into(&settings.MaxStorage, sizeWithin(0, math.MaxInt64))},
+		{"visitor-storage", into(&settings.VisitorStorage, parseVisitorStorage)},
 		{"min-free", into(&settings.MinFree, sizeWithin(0, math.MaxInt64))},
 		{"rate", into(&settings.Rate, parseRate)},
 		{"data", into(&settings.Data, DataDirectory)},
@@ -255,6 +260,14 @@ func parseBool(text string) (bool, error) {
 	}
 
 	return value, nil
+}
+
+func parseVisitorStorage(text string) (int64, error) {
+	if text == "" {
+		return post.Usual, nil
+	}
+
+	return parseSize(text, 0, math.MaxInt64)
 }
 
 func parseRate(text string) (int, error) {

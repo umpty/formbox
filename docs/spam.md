@@ -7,14 +7,15 @@ An entry gets points for what is odd about it, and with ten or more it is suspec
 | Reason | Points |
 |---|---|
 | The hidden field is filled in, sent from a site that is not in the settings, a word of your list, more than a few entries of a visitor while the form gets more than usual, links in the markup of forums such as `[url=` | 10 |
-| The text reads like advertising | 10, 6 or 2, by how sure the filter is |
-| Links, all of them together: `<a href` to another site 7, five or more, or one in a name or another short field 6, a shortened one or little else than a link 4, any other 2 | 7 to 2 |
+| The words read like advertising | 7, 6 or 2, by how sure the filter is |
+| Next to the 7: an amount of money or a percentage, a handle such as `@name`, or shouting, in capitals or with two exclamation marks | 3 |
+| Links, all of them together: `<a href` to another site 7, five or more, or one in a name or another short field 6, a shortened one or little else than a link 4, any other 2. Next to words that read like advertising only the unusual ones count | 7 to 2 |
 | Phrases for what contact forms are spammed with: search engines, quick money, casinos, pills, dates | 6 for three, 4 for two, 2 for one |
 | Random letters as a name, words of two alphabets, letters in the styles that Unicode has for formulas | 6 |
 | Invisible letters, no language in the headers, a program that does not call itself a browser | 4 |
 | No origin in the headers, four pictograms or more, only capitals | 2 |
 
-What also fits honest people never suffices alone, and neither do the phrases together. A site is the same with and without `www` and encryption. `Text that reads like advertising` can be switched off for a form, for a site where people do write about loans or casinos. Then only the hidden field, the site, floods, your words and the headers count.
+What also fits honest people never suffices alone: not the words, not the phrases together, not a link. It takes two clues, and an angry customer who is locked out of a shop can have two. A site is the same with and without `www` and encryption. `Text that reads like advertising` can be switched off for a form, for a site where people do write about loans or casinos. Then only the hidden field, the site, floods, your words and the headers count.
 
 ## The words
 
@@ -38,17 +39,17 @@ Only the text was judged, as one field, without the hidden field and the headers
 
 | Source | Spam found | Normal messages suspected |
 |---|---|---|
-| Comments on YouTube, English | 147 of 346, 42 percent | 0 of 353 |
-| Text messages, English | 144 of 196, 73 percent | 1 of 1317 |
-| Telegram and mail, English and Hindi | 1018 of 1821, 56 percent | 6 of 4129 |
-| Telegram and mail, Russian | 4602 of 6351, 72 percent | 28 of 12337 |
+| Comments on YouTube, English | 85 of 346, 25 percent | 0 of 353 |
+| Text messages, English | 106 of 196, 54 percent | 1 of 1317 |
+| Telegram and mail, English and Hindi | 398 of 1821, 22 percent | 1 of 4129 |
+| Telegram and mail, Russian | 3213 of 6351, 51 percent | 22 of 12337 |
 | Questions to a bank in Chinese, Czech, Dutch, English, French, German, Italian, Korean, Polish, Portuguese, Russian and Spanish | | 0 of 7812 |
 
 The hard part is what customers write that spam has too. So 200 [messages](../internal/spam/testdata/honest.json) were written for this, twenty in each of ten languages: a shop that asks what help with search engines costs, a link to a chat, photos of a leak, a loan for a car, a prize for a raffle, a fault on a page with its HTML, a complaint in capitals. An earlier version suspected 21 of them. None is suspected now, also not when the browser hides the site, and a test keeps it so. Many are the same questions in another language, and whoever writes messages for his own filter knows what it looks at.
 
 What this means:
 
-- It misses a lot of spam, and that is by choice. A wrong suspicion can cost a customer, and a piece of spam in the list costs a click.
+- It misses a lot of spam, and that is by choice. An earlier version suspected by the words alone, and found 42 to 73 percent of the same spam. It also suspected customers who wrote that they could not sign in to a shop. A wrong suspicion can cost a customer, and a piece of spam in the list costs a click.
 - Somebody who offers help with search engines, without a link and in the words of a customer who asks for it, is not suspected. That is a frequent kind of spam.
 - It knows advertising in English and Russian. In other languages it finds little by its words, but it does not suspect normal messages either. Links, markup, the hidden field and your own words work in every language.
 - These are not messages from contact forms. How much spam of real forms it finds is not known, and depends most on the hidden field, which could not be measured.

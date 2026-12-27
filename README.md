@@ -172,7 +172,7 @@ What looks like spam is stored on a list of its own, with the reasons, and nothi
 
 An entry is suspected when the hidden field is filled in, when it comes from a site that is not in the settings of the form, when it has a word of your list, when somebody sends many while the form gets more than usual, or when its text and its headers have enough of what spam has. Nobody else is asked, and the visitor has nothing to solve.
 
-On public collections of messages the filter found between 42 and 73 percent of the spam by the text alone, and suspected 35 of 18,136 normal messages, and none of 7,812 questions in 12 languages. An offer in the words of a customer, such as one for search engines without a link, gets through. It knows advertising in English and Russian, and little in other languages. [How it works and how it was measured](docs/spam.md).
+On public collections of messages the filter found between 22 and 54 percent of the spam by the text alone, and suspected 24 of 18,136 normal messages, and none of 7,812 questions in 12 languages. An offer in the words of a customer, such as one for search engines without a link, gets through. It knows advertising in English and Russian, and little in other languages. [How it works and how it was measured](docs/spam.md).
 
 ### What is kept
 
@@ -188,7 +188,9 @@ On public collections of messages the filter found between 42 and 73 percent of 
 
 ### When the storage fills up
 
-One form takes half of the storage at most, and a quarter of the storage is reserved in equal parts for all forms, so that nobody who floods one form stops the others. What has files stops a little before what has none. One visitor can store ten of the largest entries in a day. You are told when a fifth is left, or when the largest files no longer fit.
+One form takes half of the storage at most, and a quarter of the storage is reserved in equal parts for all forms, so that nobody who floods one form stops the others. What has files stops a little before what has none. You are told when a fifth is left, or when the largest files no longer fit.
+
+One network address can store as much in a day as ten of the largest entries, which is 108 MB with the defaults. With a `--max-storage` below 3.4G it is less: a 32nd of it, but at least one of the largest entries. Whoever has used it up gets his text back, and reads in how many hours and minutes there is room again. When you delete his entries, he has their room back at once. A school or a company behind one address may need more than that: `--visitor-storage` sets it.
 
 ## Configuration
 
@@ -208,6 +210,7 @@ Every option of `formbox serve` is also a variable. An option wins.
 | `FORMBOX_RATE` | `--rate` | `10` | Entries per minute for each form in the long run, six minutes of it at once. What comes beyond that is suspected, but never the first three entries of a visitor in an hour |
 | `FORMBOX_MAX_UPLOAD` | `--max-upload` | `10M` | Largest size of all files of an entry, up to 100M. With 10M a crowd of uploads took the program to 250 MB of memory, and with 100M to 850 MB |
 | `FORMBOX_MAX_STORAGE` | `--max-storage` | `10G` | Refuse entries when the data is this large, 0 for no limit |
+| `FORMBOX_VISITOR_STORAGE` | `--visitor-storage` | [see above](#when-the-storage-fills-up) | What one network address can store in a day, 0 for no limit. At least one of the largest entries always fits. An IPv6 network of 64 bits is one address |
 | `FORMBOX_MIN_FREE` | `--min-free` | `256M` | Refuse entries when the disk has less free than this. The rest is what deleting needs, which on a full disk fails and says so |
 | `FORMBOX_INSECURE_HTTP` | `--insecure-http` | `false` | Allow a public address without https |
 

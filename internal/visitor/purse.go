@@ -60,6 +60,19 @@ func (p *Purse) pay(networks []Around, amount float64, now time.Time) bool {
 	return true
 }
 
+// Wait tells how long it takes until a visitor can spend an amount, when nobody spends anything until then.
+func (p *Purse) Wait(visitor *Visitor, amount float64, now time.Time) time.Duration {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+
+	var longest float64
+	for _, one := range visitor.networks() {
+		longest = max(longest, p.debt(one.Network, now)+p.part(one, amount)-1)
+	}
+
+	return time.Duration(longest * float64(p.refill))
+}
+
 // Give returns what was taken and not used after all.
 func (p *Purse) Give(visitor *Visitor, amount float64, now time.Time) {
 	p.mutex.Lock()

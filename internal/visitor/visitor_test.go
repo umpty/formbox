@@ -81,6 +81,8 @@ func TestAPurseIsForOneVisitor(t *testing.T) {
 	purse.Give(other, 2, now)
 	assert.True(t, "what was not used", purse.Take(other, 2, now) && !purse.Take(other, 1, now))
 	assert.Equal(t, "spent", purse.Spent(other, now), 1.0)
+	assert.Equal(t, "a wait", purse.Wait(other, 1, now).Round(time.Second), 20*time.Minute)
+	assert.Equal(t, "no wait", purse.Wait(from("203.0.113.77"), 3, now), 0)
 }
 
 func TestWiderNetworksShareAPurse(t *testing.T) {

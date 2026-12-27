@@ -112,6 +112,36 @@ func TestLeavesDifficultMessagesAlone(t *testing.T) {
 	assert.Equal(t, "messages", count, 200)
 }
 
+// The table takes these customers for sellers, and is as sure as it gets. That has to stay below the limit, also from a
+// browser that hides the site.
+func TestWordsNeverSuffice(t *testing.T) {
+	t.Parallel()
+
+	for _, text := range []string{
+		"I can not login to my account on your shop. When I click the login link https://shop.example/login I get an error. Please check my account.",
+		"Please check the login of your online shop. My password is not accepted: https://shop.example/account/login",
+		"Your new online shop is great, but the login at https://shop.example/login fails for me. I want to use my free discount code and order now",
+	} {
+		assert.True(t, "the table is sure", spam.Likely(spam.Fold(text)) >= 0.9)
+
+		clues := judge(nameField, "Ann Lee", "email", "ann@example.org", "phone", "+31 6 12345678", messageField, text)
+		if spam.Sum(clues)+2 >= spam.Enough {
+			t.Errorf("%d points for %q: %v", spam.Sum(clues), text, clues)
+		}
+	}
+}
+
+func TestASecondClueMakesAnOffer(t *testing.T) {
+	t.Parallel()
+
+	const offer = "Earn money online, free cash prize, call now to claim your reward and win"
+
+	for more, want := range map[string]bool{"": false, " $500": true, " 50 %": true, " 200 eur": true, " @cashking": true, "!!": true, " TODAY ONLY": true, " info@cash.example": false, " 0612345678": false} {
+		clues := judge(messageField, offer+more)
+		assert.Equal(t, offer+more, spam.Sum(clues) >= spam.Enough, want)
+	}
+}
+
 func TestPhrasesNeverSuffice(t *testing.T) {
 	t.Parallel()
 

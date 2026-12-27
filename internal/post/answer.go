@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/umpty/formbox/internal/form"
 	"github.com/umpty/formbox/internal/visible"
@@ -35,6 +37,7 @@ type words struct {
 	Damaged string `json:"damaged"`
 	Files   string `json:"files"`
 	Empty   string `json:"empty"`
+	Wait    string `json:"wait"`
 	Yours   string `json:"yours"`
 	Again   string `json:"again"`
 	Back    string `json:"back"`
@@ -62,6 +65,17 @@ func sayLarge(text *words) string   { return text.Large }
 func sayDamaged(text *words) string { return text.Damaged }
 func sayFiles(text *words) string   { return text.Files }
 func sayEmpty(text *words) string   { return text.Empty }
+
+// sayWait names the time in hours and minutes, rounded up, which no language has to put into the plural.
+func sayWait(wait time.Duration) say {
+	minutes := int(math.Ceil(wait.Minutes()))
+
+	return func(text *words) string {
+		return strings.ReplaceAll(text.Wait, "{time}", fmt.Sprintf("%d:%02d", minutes/perHour, minutes%perHour))
+	}
+}
+
+const perHour = 60
 
 type shownField struct {
 	Name  string

@@ -71,6 +71,9 @@ type Store struct {
 	// residue is set while the journal may still hold what was deleted.
 	residue atomic.Bool
 
+	// Deleted is told the names of entries once they are gone. It is set before anything is deleted.
+	Deleted func(uids []string)
+
 	// Queued is raised when a delivery may have become due.
 	Queued *Signal
 }
@@ -94,6 +97,7 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		options:  options,
 		arrivals: make(chan *arrival),
 		stop:     make(chan struct{}),
+		Deleted:  func([]string) {},
 		Queued:   newSignal(),
 	}
 

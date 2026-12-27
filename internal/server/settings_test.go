@@ -8,10 +8,12 @@ import (
 
 	"github.com/umpty/formbox/internal/assert"
 	"github.com/umpty/formbox/internal/mail"
+	"github.com/umpty/formbox/internal/post"
 	"github.com/umpty/formbox/internal/server"
 )
 
 const (
+	noSize      = "needs a size"
 	hostAndPort = "needs a host and a port"
 )
 
@@ -85,9 +87,10 @@ func TestRefusesWrongSettings(t *testing.T) {
 		{"rate", "0", outOfRange},
 		{"rate", "x", outOfRange},
 		{"max-upload", "101M", outOfRange},
-		{"max-upload", "1X", "needs a size"},
-		{"max-storage", "x", "needs a size"},
+		{"max-upload", "1X", noSize},
+		{"max-storage", "x", noSize},
 		{"min-free", "-1", outOfRange},
+		{"visitor-storage", "much", noSize},
 		{"insecure-http", "maybe", "needs true or false"},
 		{"smtp", "mail.example.com", "needs a host and a port, such as mail.example.com:587"},
 		{"smtp", ":587", hostAndPort},
@@ -118,6 +121,14 @@ func TestAcceptsOtherAddresses(t *testing.T) {
 	} {
 		_, err := parse(changes...)
 		assert.OK(t, err)
+	}
+}
+
+func TestTheBudgetOfAVisitorHasADefault(t *testing.T) {
+	t.Parallel()
+
+	for text, want := range map[string]int64{"": post.Usual, "0": 0, "2G": 2 << 30} {
+		assert.Equal(t, text, assert.Must(parse("visitor-storage", text))(t).VisitorStorage, want)
 	}
 }
 
