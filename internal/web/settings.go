@@ -2,11 +2,13 @@ package web
 
 import (
 	"crypto/rand"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/umpty/formbox/internal/mail"
 	"github.com/umpty/formbox/internal/store"
+	"github.com/umpty/formbox/internal/visitor"
 )
 
 const (
@@ -78,11 +80,16 @@ func (w *Web) changePassword(writer http.ResponseWriter, request *http.Request) 
 		return w.showStatus(writer, request, status, settingsPage, &page{Title: settingsTitle, Section: settingsPage, Data: content})
 	}
 
-	if !w.mayTry(w.secret(request)) {
+	session, now := &visitor.Visitor{Network: w.secret(request)}, w.options.Now()
+	if !w.tries.Take(session, 1, now) {
 		return again(http.StatusTooManyRequests, "old", messageWait)
 	}
 
-	valid, err := w.signIn(request.Context(), &w.changing, request.PostFormValue("old"))
+	valid, err := w.signIn(request.Context(), &w.changing, w.tries.Spent(session, now), request.PostFormValue("old"))
+	if errors.Is(err, errTurn) {
+		return again(http.StatusTooManyRequests, "old", messageWait)
+	}
+
 	if err != nil {
 		return err
 	}

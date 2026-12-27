@@ -12,6 +12,8 @@ import (
 	"net/http"
 	netmail "net/mail"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -145,9 +147,14 @@ func TestABodyOnItsWayKeepsItsConnection(t *testing.T) {
 
 	id := assert.Must(beside.CreateForm(t.Context(), &store.Form{Name: "Contact", KeepDays: 30}))(t)
 	form := assert.Must(beside.Form(t.Context(), id))(t)
-	conn := begin(t, address, "POST "+post.Prefix+form.Key+" HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 6\r\n\r\nnam")
 
-	time.Sleep(1500 * time.Millisecond)
+	const large = 30000
+
+	head := "POST " + post.Prefix + form.Key + " HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "
+	small := begin(t, address, head+"9\r\n\r\nname=")
+	conn := begin(t, address, head+strconv.Itoa(large)+"\r\n\r\nname="+strings.Repeat("x", large-6))
+
+	time.Sleep(time.Second)
 
 	for range 8 {
 		begin(t, address, "GET / HTTP/1.1\r\n")
@@ -155,7 +162,12 @@ func TestABodyOnItsWayKeepsItsConnection(t *testing.T) {
 
 	time.Sleep(500 * time.Millisecond)
 
-	_, err := io.WriteString(conn, "e=x")
+	assert.OK(t, small.SetReadDeadline(time.Now().Add(time.Minute)))
+
+	_, err := small.Read(make([]byte, 1))
+	assert.True(t, "half of a small one gave its place away", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
+
+	_, err = io.WriteString(conn, "x")
 	assert.OK(t, err)
 
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
@@ -187,6 +199,30 @@ func TestTheOwnerHasPlacesOfHisOwn(t *testing.T) {
 	assert.OK(t, err)
 	assert.OK(t, response.Body.Close())
 	assert.Equal(t, "status", response.StatusCode, http.StatusOK)
+}
+
+func TestHalfRequestsOfAVisitorGiveWayToWhole(t *testing.T) {
+	t.Parallel()
+
+	address, _ := running(t, nil)
+	conns := make([]net.Conn, 0, 17)
+
+	for range cap(conns) {
+		conns = append(conns, begin(t, address, "POST /login HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 203.0.113.5\r\nContent-Length: 9\r\n\r\na"))
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	started := time.Now()
+
+	assert.OK(t, conns[0].SetReadDeadline(time.Now().Add(time.Minute)))
+	assert.Must(conns[0].Read(make([]byte, 100)))(t)
+	assert.True(t, "the oldest goes at once", time.Since(started) < 5*time.Second)
+
+	assert.OK(t, conns[1].SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+
+	_, err := conns[1].Read(make([]byte, 100))
+	assert.Is(t, "the next one stays", err, os.ErrDeadlineExceeded)
 }
 
 func TestNobodyWaitsForeverForABody(t *testing.T) {

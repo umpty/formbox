@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -105,6 +106,94 @@ func TestStrangersGiveTheirPlacesAway(t *testing.T) {
 	assert.True(t, "small requests gave their place away", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
 }
 
+// queue is a listener whose connections come from wherever a test says.
+type queue struct {
+	net.Listener
+
+	conns chan net.Conn
+}
+
+func (q queue) Accept() (net.Conn, error) { return <-q.conns, nil }
+
+type far struct {
+	net.Conn
+
+	address string
+	closed  bool
+}
+
+func (f *far) RemoteAddr() net.Addr {
+	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort(f.address))
+}
+
+func (f *far) Close() error {
+	f.closed = true
+
+	return nil
+}
+
+func TestWhoHasTheMostConnectionsGivesOneAway(t *testing.T) {
+	t.Parallel()
+
+	arriving := queue{conns: make(chan net.Conn, 1)}
+	listener := door.Listen(arriving, 4)
+	come := func(address string) (*far, net.Conn) {
+		one := &far{address: address}
+		arriving.conns <- one
+
+		conn := assert.Must(listener.Accept())(t)
+
+		time.Sleep(2 * time.Millisecond)
+
+		return one, conn
+	}
+
+	old, _ := come("203.0.113.1:1")
+	first, _ := come("[2001:db8::1]:1")
+	claimed, conn := come("[2001:db8::2]:1")
+	door.Claim(door.Context(t.Context(), conn))
+
+	second, _ := come("[2001:db8::3]:1")
+	come("203.0.113.2:1")
+	assert.Equal(t, "the oldest of the network with the most", []bool{old.closed, first.closed, claimed.closed, second.closed}, []bool{false, true, false, false})
+
+	come("203.0.113.2:2")
+	assert.Equal(t, "the oldest of those with one, and a claim does not count", []bool{old.closed, second.closed}, []bool{true, false})
+
+	third, _ := come("203.0.113.3:1")
+	assert.Equal(t, "nobody who has fewer", []bool{second.closed, claimed.closed, third.closed}, []bool{false, false, false})
+
+	assert.OK(t, conn.Close())
+	come("203.0.113.4:1")
+	assert.Equal(t, "a place that came free is used first", []bool{second.closed, third.closed}, []bool{false, false})
+}
+
+func TestWhoAsksOnAnOldConnectionIsNotTheFirstToGo(t *testing.T) {
+	t.Parallel()
+
+	arriving := queue{conns: make(chan net.Conn, 1)}
+	listener := door.Listen(arriving, 2)
+	come := func() (*far, net.Conn) {
+		one := &far{address: "203.0.113.1:1"}
+		arriving.conns <- one
+
+		conn := assert.Must(listener.Accept())(t)
+
+		return one, conn
+	}
+
+	old, conn := come()
+
+	time.Sleep(100 * time.Millisecond)
+
+	silent, _ := come()
+
+	time.Sleep(600 * time.Millisecond)
+	door.Asks(door.Context(t.Context(), conn))
+	come()
+	assert.Equal(t, "the silent one goes", []bool{old.closed, silent.closed}, []bool{false, true})
+}
+
 func start(t *testing.T, limit int) net.Addr {
 	t.Helper()
 
@@ -114,6 +203,8 @@ func start(t *testing.T, limit int) net.Addr {
 		ConnContext:       door.Context,
 		ConnState:         door.State,
 		Handler: http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+			door.Asks(request.Context())
+
 			if strings.HasPrefix(request.URL.Path, "/claimed") {
 				door.Claim(request.Context())
 			}

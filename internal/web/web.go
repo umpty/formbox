@@ -17,21 +17,19 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
-
-	"golang.org/x/time/rate"
 
 	"github.com/umpty/formbox/internal/mail"
 	"github.com/umpty/formbox/internal/store"
 	"github.com/umpty/formbox/internal/visible"
+	"github.com/umpty/formbox/internal/visitor"
 )
 
 const (
-	formBytes    = 256 << 10
+	formBytes = 256 << 10
+	// One visitor can guess this often at once, and as often again in that time.
 	tries        = 10
-	triesPerTime = 6 * time.Second
-	knownSenders = 10000
+	triesTime    = time.Minute
 	versionBytes = 6
 	https        = "https"
 	loginPath    = "/login"
@@ -74,12 +72,11 @@ type Web struct {
 	assets  map[string]asset
 	handler http.Handler
 
-	// Strangers who guess wait for each other, and somebody who is signed in does not wait for them.
-	guessing sync.Mutex
-	changing sync.Mutex
-
-	mutex   sync.Mutex
-	senders map[string]*rate.Limiter
+	// tries is what everybody spends who enters a password or a code.
+	tries *visitor.Purse
+	// Strangers who guess wait for each other. Somebody who is signed in does not wait for them, and neither does who
+	// signed in from the same network before.
+	guessing, returning, changing turns
 }
 
 type asset struct {
@@ -93,7 +90,7 @@ func New(storage *store.Store, options *Options) (*Web, error) {
 	web := &Web{
 		store: storage, options: options,
 		pages: map[string]*template.Template{}, assets: map[string]asset{},
-		senders: map[string]*rate.Limiter{},
+		tries: visitor.NewPurse(tries, triesTime),
 	}
 
 	if err := web.loadAssets(); err != nil {

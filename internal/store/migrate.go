@@ -22,9 +22,12 @@ const (
 //go:embed migrations/1.sql
 var first string
 
+//go:embed migrations/2.sql
+var second string
+
 // migrations lists every step in order. The number of steps is the version of the format.
 func migrations() []string {
-	return []string{first}
+	return []string{first, second}
 }
 
 func (s *Store) version(ctx context.Context) (int, error) {

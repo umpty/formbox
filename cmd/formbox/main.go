@@ -1,4 +1,4 @@
-// Command formbox keeps webhooks and passes them on.
+// Command formbox takes what people send with the forms of static sites.
 package main
 
 import (

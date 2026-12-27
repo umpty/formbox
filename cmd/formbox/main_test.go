@@ -615,7 +615,7 @@ func TestTendsTheData(t *testing.T) {
 		t.Errorf("the backup on the standard output is another one: %d bytes, %v", len(whole), err)
 	}
 
-	if got := get(t, owner.client, running.address+"/"); got.path != "/login" {
+	if got := get(t, owner.client, running.address+"/"); got.path != signInPath {
 		t.Error("a session survived the new password")
 	}
 

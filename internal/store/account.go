@@ -15,6 +15,9 @@ const (
 	sessionIdle = 7 * 24 * time.Hour
 	sessionLife = 30 * 24 * time.Hour
 	sessionNote = time.Minute
+	// The networks that somebody signed in from.
+	networkLife  = 90 * 24 * time.Hour
+	manyNetworks = 20
 )
 
 // Password returns the hash of the password, or nothing when none was chosen yet.
@@ -29,7 +32,8 @@ func (s *Store) Password(ctx context.Context) (string, error) {
 	return hash, wrap("password", err)
 }
 
-// SetPassword stores the hash of a new password and ends every session.
+// SetPassword stores the hash of a new password and ends every session. Networks that somebody signed in from
+// with the old one are strange again.
 func (s *Store) SetPassword(ctx context.Context, hash string) error {
 	return s.transaction(ctx, func(transaction *sql.Tx) error {
 		_, err := transaction.ExecContext(ctx,
@@ -38,7 +42,7 @@ func (s *Store) SetPassword(ctx context.Context, hash string) error {
 			return wrap("password", err)
 		}
 
-		_, err = transaction.ExecContext(ctx, "DELETE FROM sessions")
+		_, err = transaction.ExecContext(ctx, "DELETE FROM sessions; DELETE FROM networks")
 
 		return wrap("sessions", err)
 	})
@@ -97,4 +101,30 @@ func (s *Store) EndSession(ctx context.Context, secret string) error {
 	_, err := s.write.ExecContext(ctx, "DELETE FROM sessions WHERE hash = ?", hash[:])
 
 	return wrap("session", err)
+}
+
+// Remember notes the network that the owner signed in from.
+func (s *Store) Remember(ctx context.Context, network string) error {
+	now := stamp(s.options.Now())
+
+	return s.transaction(ctx, func(transaction *sql.Tx) error {
+		_, err := transaction.ExecContext(ctx, "INSERT INTO networks (network, seen_at) VALUES (?, ?) ON CONFLICT DO UPDATE SET seen_at = excluded.seen_at", network, now)
+		if err != nil {
+			return wrap("network", err)
+		}
+
+		_, err = transaction.ExecContext(ctx, "DELETE FROM networks WHERE seen_at < ? OR network NOT IN (SELECT network FROM networks ORDER BY seen_at DESC LIMIT ?)",
+			now-networkLife.Milliseconds(), manyNetworks)
+
+		return wrap("network", err)
+	})
+}
+
+// Remembers tells whether the owner signed in from a network.
+func (s *Store) Remembers(ctx context.Context, network string) (bool, error) {
+	var count int
+
+	err := s.read.QueryRowContext(ctx, "SELECT count(*) FROM networks WHERE network = ? AND seen_at >= ?", network, stamp(s.options.Now())-networkLife.Milliseconds()).Scan(&count)
+
+	return count > 0, wrap("network", err)
 }

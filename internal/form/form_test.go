@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"unicode/utf8"
 
 	"github.com/umpty/formbox/internal/assert"
@@ -17,6 +19,7 @@ import (
 const (
 	parted  = "multipart/form-data; boundary=x"
 	address = "a@example.org"
+	onePair = "a=1"
 )
 
 const pairs = "application/x-www-form-urlencoded"
@@ -80,9 +83,9 @@ func TestRefuses(t *testing.T) {
 		name, kind, body string
 		want             error
 	}{
-		{"no type", "", "a=1", form.ErrKind},
+		{"no type", "", onePair, form.ErrKind},
 		{"json", "application/json", "{}", form.ErrKind},
-		{"plain text", "text/plain", "a=1", form.ErrKind},
+		{"plain text", "text/plain", onePair, form.ErrKind},
 		{"no boundary", "multipart/form-data", "--x--", form.ErrBroken},
 		{"cut off", parted, "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhalf", form.ErrBroken},
 		{"cut off in the middle", parted, part(`form-data; name="a"`, "", "1"), form.ErrBroken},
@@ -100,6 +103,49 @@ func TestRefuses(t *testing.T) {
 			assert.Is(t, "answer", err, test.want)
 		})
 	}
+}
+
+func TestSavesTheTextOfWhatIsTooLarge(t *testing.T) {
+	t.Parallel()
+
+	file := part(`form-data; name="f"; filename="f"`, "", strings.Repeat("x", 5000))
+	text := []form.Field{{"a", "1"}, {"b", "2"}}
+
+	for _, test := range []struct {
+		name, kind, body string
+		want             []form.Field
+	}{
+		{"files", parted, part(`form-data; name="a"`, "", "1") + file + file + file + part(`form-data; name="b"`, "", "2") + "--x--", text},
+		{"pairs", pairs, "a=1&b=2", text},
+		{"too much text", parted, part(`form-data; name="a"`, "", strings.Repeat("x", 1001)) + "--x--", nil},
+		{"too many pairs", pairs, "a=" + strings.Repeat("x", 5000), nil},
+		{"pairs that go on", pairs, "a=1&b=2&c=" + strings.Repeat("x", 5000), text},
+		{"cut off", parted, part(`form-data; name="a"`, "", "1") + part(`form-data; name="b"`, "", "2") + part(`form-data; name="c"`, "", "3"), text},
+		{"cut off at the start", parted, part(`form-data; name="a"`, "", "1"), nil},
+		{"json", "application/json", "{}", nil},
+		{"no type", "", onePair, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			found := form.Salvage(test.kind, strings.NewReader(test.body), limits())
+			if test.want == nil {
+				assert.True(t, "nothing", found == nil)
+
+				return
+			}
+
+			assert.Equal(t, "fields", found.Fields, test.want)
+			assert.Equal(t, "files", len(found.Files), 0)
+		})
+	}
+}
+
+func TestSavesNoHalfOfAValue(t *testing.T) {
+	t.Parallel()
+
+	broken := io.MultiReader(strings.NewReader("a=1&b=hal"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	assert.Equal(t, "fields", form.Salvage(pairs, broken, limits()).Fields, []form.Field{{"a", "1"}})
 }
 
 func TestTakesTheFieldsThatAreNotForTheOwner(t *testing.T) {

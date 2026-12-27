@@ -24,6 +24,7 @@ import (
 	"github.com/umpty/formbox/internal/send"
 	"github.com/umpty/formbox/internal/share"
 	"github.com/umpty/formbox/internal/store"
+	"github.com/umpty/formbox/internal/visitor"
 	"github.com/umpty/formbox/internal/web"
 )
 
@@ -39,15 +40,20 @@ const (
 	pageBytes  = 256 << 10
 	pageShare  = 8
 	codeLength = 12
-	pageMemory = 16 << 20
-	bodyMemory = 128 << 20
-	bodyTime   = 60 * time.Second
+	bodyTime   = 3 * time.Minute
+	waitTime   = 30 * time.Second
 	bodySpeed  = 32 << 10
-	bodyShare  = 4
-	graceTime  = time.Second
-	// formShare is the part of the places and of the memory for entries that one form gets.
-	formShare = 2
-	busy      = "too many visitors, try again later"
+	pauseTime  = time.Second
+	smallBody  = 16 << 10
+	leastBody  = 128 << 10
+	leastRest  = 32 << 20
+	inAll      = 4
+	inForm     = 3
+	forVisitor = 2
+	// strangerBytes is more than the form to sign in needs.
+	strangerBytes = 8 << 10
+	// halfPages is how many requests of one visitor who is not signed in are under way, before the oldest has to go.
+	halfPages = 16
 )
 
 // Server is a running formbox.
@@ -126,8 +132,11 @@ func (s *Server) assemble(code string) error {
 	}
 
 	s.web = pages
+	limits := post.Limits{Upload: s.settings.MaxUpload, Rate: s.settings.Rate, Storage: s.settings.MaxStorage}
+	limits.Share = s.bodies(&limits)
+
 	s.post, err = post.New(s.store, &post.Options{
-		Limits: post.Limits{Upload: s.settings.MaxUpload, Rate: s.settings.Rate, Share: s.bodies()},
+		Limits: limits,
 		Public: address, Tokens: pages.Asset("tokens.css"), Style: pages.Asset("style.css"), Log: s.log, Now: s.now,
 	})
 	if err != nil {
@@ -137,14 +146,14 @@ func (s *Server) assemble(code string) error {
 	return nil
 }
 
-// bodies says how much entries may take while they arrive. A form gets a half, which holds the largest entry twice.
-func (s *Server) bodies() share.Limits {
-	largest := s.settings.MaxUpload + post.TextBytes
-	places, memory := max(s.settings.Connections/formShare, formShare), max(bodyMemory, bodyShare*largest)
+// bodies says how much entries may take while they arrive. One visitor gets a half and one form three quarters, and what
+// is left each time has room for one of the largest.
+func (*Server) bodies(limits *post.Limits) share.Limits {
+	largest := max(leastRest, limits.Body()+smallBody)
 
 	return share.Limits{
-		Places: places, Each: places / formShare, Memory: memory, EachMemory: memory / formShare,
-		Time: bodyTime, Start: pageTime, Speed: bodySpeed, Grace: graceTime,
+		Small: smallBody, Least: leastBody, Memory: largest * inAll, Each: largest * inForm, Visitor: largest * forVisitor,
+		Time: bodyTime, Wait: waitTime, Start: pageTime, Speed: bodySpeed, Pause: pauseTime,
 	}
 }
 
@@ -170,7 +179,7 @@ func (s *Server) server(listener net.Listener, handler http.Handler) listening {
 			ConnContext:       door.Context,
 			ConnState:         door.State,
 			ReadHeaderTimeout: headTime,
-			WriteTimeout:      writeTime + headTime + writeTime,
+			WriteTimeout:      bodyTime + waitTime + writeTime,
 			IdleTimeout:       idleTime,
 			MaxHeaderBytes:    headBytes,
 			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
@@ -178,66 +187,89 @@ func (s *Server) server(listener net.Listener, handler http.Handler) listening {
 	}
 }
 
-// orderly keeps strangers from holding what others need. Whoever is known has places of his own, and what nobody knows
-// has to arrive in seconds and gives its place away when others wait.
+// orderly keeps strangers from holding what others need. Whoever is signed in has places of his own from the start. What
+// nobody knows takes nothing until all of it is there, and before that its connection goes when others need it.
 func (s *Server) orderly(knows func(*http.Request) bool, next http.Handler) http.Handler {
-	known, strangers := s.pageRoom(), s.pageRoom()
+	known := make(chan struct{}, max(s.settings.Connections/pageShare, 1))
+	halves := visitor.NewCrowd(halfPages)
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		room := strangers
+		if !knows(request) {
+			if !s.arrivesAlone(writer, request, halves) {
+				return
+			}
 
-		if knows(request) {
-			room = known
+			// A password waits for its turn, and nothing else that strangers send takes long. What they only ask for has no
+			// claim, because they could read the answer very slowly.
+			if request.Method == http.MethodPost {
+				door.Claim(request.Context())
+			}
 
-			door.Claim(request.Context())
-		}
-
-		place, err := room.Enter(writer, 0, 0)
-		if err != nil {
-			turnAway(writer, http.StatusServiceUnavailable, busy)
-
-			return
-		}
-
-		defer place.Leave()
-
-		body, err := place.Read(http.MaxBytesReader(writer, request.Body, pageBytes), request.ContentLength, pageBytes)
-		if err != nil {
-			s.turnAwayFor(writer, err)
+			next.ServeHTTP(writer, request)
 
 			return
 		}
 
-		if len(body) > 0 {
-			request.Body = io.NopCloser(bytes.NewReader(body))
+		select {
+		case known <- struct{}{}:
+		default:
+			turnAway(writer, http.StatusServiceUnavailable, "too much at once, try again later")
+
+			return
 		}
 
-		next.ServeHTTP(writer, request)
+		defer func() { <-known }()
+
+		door.Claim(request.Context())
+
+		if s.arrives(writer, request, pageBytes) {
+			next.ServeHTTP(writer, request)
+		}
 	})
 }
 
-func (s *Server) pageRoom() *share.Room {
-	places := max(s.settings.Connections/pageShare, 1)
+// arrivesAlone reads a body of somebody who is not signed in. Of too many of one visitor the oldest goes.
+func (s *Server) arrivesAlone(writer http.ResponseWriter, request *http.Request, halves *visitor.Crowd) bool {
+	if from := visitor.Of(request); !from.Shared {
+		leave := halves.Enter(&from, func() { s.interrupt(writer) })
+		defer leave()
+	}
 
-	return share.New(share.Limits{
-		Places: places, Each: places, Memory: pageMemory, EachMemory: pageMemory, Time: pageTime, Start: pageTime, Grace: graceTime,
-	})
+	return s.arrives(writer, request, strangerBytes)
 }
 
-func (*Server) turnAwayFor(writer http.ResponseWriter, err error) {
+// interrupt ends the wait for a body.
+func (s *Server) interrupt(writer http.ResponseWriter) {
+	if err := http.NewResponseController(writer).SetReadDeadline(time.Unix(1, 0)); err != nil {
+		s.log.Error("a request has no limit in time", "error", err)
+	}
+}
+
+// arrives reads the whole body, so that whoever looks at it later does not wait for anybody.
+func (*Server) arrives(writer http.ResponseWriter, request *http.Request, limit int64) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, limit))
+	if err == nil {
+		// Without all of the body the limit in time has to stay, because the HTTP server reads what is left.
+		err = http.NewResponseController(writer).SetReadDeadline(time.Time{})
+	}
+
 	if _, large := errors.AsType[*http.MaxBytesError](err); large {
 		turnAway(writer, http.StatusRequestEntityTooLarge, "too large")
 
-		return
+		return false
 	}
 
-	if errors.Is(err, share.ErrBusy) {
-		turnAway(writer, http.StatusServiceUnavailable, busy)
+	if err != nil {
+		turnAway(writer, http.StatusRequestTimeout, "the request did not arrive in time")
 
-		return
+		return false
 	}
 
-	turnAway(writer, http.StatusRequestTimeout, "the request did not arrive in time")
+	if len(body) > 0 {
+		request.Body = io.NopCloser(bytes.NewReader(body))
+	}
+
+	return true
 }
 
 // hurry leaves little time for a body that nobody wants. The HTTP server reads it after the answer.
@@ -261,6 +293,8 @@ func turnAway(writer http.ResponseWriter, status int, text string) {
 func (s *Server) prompt(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		defer func() { s.reportPanic(recover()) }()
+
+		door.Asks(request.Context())
 
 		if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(pageTime)); err != nil {
 			s.log.Error("a request has no limit in time", "error", err)
