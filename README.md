@@ -144,7 +144,7 @@ The answer is `{"ok":true}`, or a [problem](https://www.rfc-editor.org/rfc/rfc94
 
 Each address in the settings of the form gets a mail of its own in plain text, with a link to the entry. When a field named `email` holds a mail address, a reply goes there.
 
-A mail that the server does not take is tried 11 times over about three days. As long as something does not arrive, every page says so, with the last error and a button to try again now. What a mail server accepts and loses later, formbox cannot know.
+A mail that the server does not take is tried 11 times over about three days. As long as something does not arrive, every page says so, with the last error and a button to try again now, and also when the mail server has not answered for five seconds. What a mail server accepts and loses later, formbox cannot know.
 
 - After 30 mails about a form in an hour, the next entries come in one summary an hour.
 - Visitors never get mail. Otherwise anybody could make your server send mail to any address.
@@ -172,7 +172,7 @@ What looks like spam is stored on a list of its own, with the reasons, and nothi
 
 An entry is suspected when the hidden field is filled in, when it comes from a site that is not in the settings of the form, when it has a word of your list, when somebody sends many while the form gets more than usual, or when its text and its headers have enough of what spam has. Nobody else is asked, and the visitor has nothing to solve.
 
-On public collections of messages the filter found between 45 and 73 percent of the spam by the text alone, and suspected 41 of 18,136 normal messages, and none of 7,812 questions in 12 languages. It knows advertising in English and Russian, and little in other languages. [How it works and how it was measured](docs/spam.md).
+On public collections of messages the filter found between 42 and 73 percent of the spam by the text alone, and suspected 35 of 18,136 normal messages, and none of 7,812 questions in 12 languages. An offer in the words of a customer, such as one for search engines without a link, gets through. It knows advertising in English and Russian, and little in other languages. [How it works and how it was measured](docs/spam.md).
 
 ### What is kept
 
@@ -206,7 +206,7 @@ Every option of `formbox serve` is also a variable. An option wins.
 | `FORMBOX_SMTP_PASSWORD_FILE` | | | File that holds the password, instead |
 | `FORMBOX_MAIL_FROM` | `--mail-from` | | Address that mail comes from |
 | `FORMBOX_RATE` | `--rate` | `10` | Entries per minute for each form in the long run, six minutes of it at once. What comes beyond that is suspected, but never the first three entries of a visitor in an hour |
-| `FORMBOX_MAX_UPLOAD` | `--max-upload` | `10M` | Largest size of all files of an entry, up to 100M |
+| `FORMBOX_MAX_UPLOAD` | `--max-upload` | `10M` | Largest size of all files of an entry, up to 100M. With 10M a crowd of uploads took the program to 250 MB of memory, and with 100M to 850 MB |
 | `FORMBOX_MAX_STORAGE` | `--max-storage` | `10G` | Refuse entries when the data is this large, 0 for no limit |
 | `FORMBOX_MIN_FREE` | `--min-free` | `256M` | Refuse entries when the disk has less free than this. The rest is what deleting needs, which on a full disk fails and says so |
 | `FORMBOX_INSECURE_HTTP` | `--insecure-http` | `false` | Allow a public address without https |

@@ -222,11 +222,13 @@ func destination(visit *visit) string {
 		return ""
 	}
 
-	if isPath(visit.next) && slices.Contains(visit.form.Sites, visit.origin) {
+	if isPath(visit.next) && isSite(visit.form, visit.origin) {
 		return visit.origin + visit.next
 	}
 
-	if slices.Contains(visit.form.Sites, strings.ToLower(parsed.Scheme+"://"+parsed.Host)) {
+	// Nobody is sent to a page without encryption when the owner named one with it.
+	named := func(site string) bool { return strings.HasPrefix(site, strings.ToLower(parsed.Scheme)+"://") }
+	if slices.ContainsFunc(visit.form.Sites, named) && isSite(visit.form, parsed.Scheme+"://"+parsed.Host) {
 		return visit.next
 	}
 

@@ -28,6 +28,7 @@ const (
 	hexBase    = 16
 	hexTen     = 10
 	hexLength  = 3
+	mostSizes  = 1000
 	longName   = 255
 	unknown    = "application/octet-stream"
 )
@@ -84,7 +85,7 @@ func Read(kind string, body []byte, limits Limits) (*Form, error) {
 		return nil, ErrKind
 	}
 
-	reading := reader{limits: limits, form: &Form{}}
+	reading := reader{limits: limits, form: &Form{}, sizes: sizes(body, parameters["boundary"])}
 
 	return reading.read(media, bytes.NewReader(body), parameters["boundary"])
 }
@@ -116,6 +117,44 @@ type reader struct {
 	text   int
 	// textOnly leaves the files out.
 	textOnly bool
+	// sizes are how large the parts are at most, so that a large file is read into a buffer that fits.
+	sizes []int
+}
+
+// sizes finds what lies between the boundaries. It is only a hint: where the parts begin and end is for the reader to say.
+func sizes(body []byte, boundary string) []int {
+	var found []int
+
+	if boundary == "" {
+		return nil
+	}
+
+	between := []byte("--" + boundary)
+	for start := bytes.Index(body, between); start >= 0 && len(found) < mostSizes; {
+		rest := body[start+len(between):]
+
+		length := bytes.Index(rest, between)
+		if length < 0 {
+			return found
+		}
+
+		found = append(found, length)
+		start += len(between) + length
+	}
+
+	return found
+}
+
+// expected is the size of the next part, or nothing when it is not known.
+func (r *reader) expected() int {
+	if len(r.sizes) == 0 {
+		return 0
+	}
+
+	next := r.sizes[0]
+	r.sizes = r.sizes[1:]
+
+	return next
 }
 
 func (r *reader) read(media string, body io.Reader, boundary string) (*Form, error) {
@@ -210,13 +249,13 @@ func (r *reader) parts(body io.Reader, boundary string) error {
 			return fmt.Errorf("%w: %w", ErrBroken, err)
 		}
 
-		if err := r.part(part); err != nil {
+		if err := r.part(part, r.expected()); err != nil {
 			return err
 		}
 	}
 }
 
-func (r *reader) part(part *multipart.Part) error {
+func (r *reader) part(part *multipart.Part, size int) error {
 	about, valid := names(part.Header.Get("Content-Disposition"))
 	if !valid {
 		return ErrBroken
@@ -228,7 +267,7 @@ func (r *reader) part(part *multipart.Part) error {
 		return nil
 	}
 
-	content, err := r.content(part, about.isFile)
+	content, err := r.content(part, about.isFile, size)
 	if err != nil {
 		return err
 	}
@@ -256,18 +295,18 @@ func (r *reader) part(part *multipart.Part) error {
 }
 
 // content reads a part. Of a text no more than what is refused anyway.
-func (r *reader) content(part io.Reader, file bool) ([]byte, error) { //nolint:revive // it is what the part is
+func (r *reader) content(part io.Reader, file bool, size int) ([]byte, error) { //nolint:revive // it is what the part is
 	limit := int64(r.limits.Text-r.text) + 1
 	if file {
 		limit = math.MaxInt64
 	}
 
-	content, err := io.ReadAll(io.LimitReader(part, limit))
-	if err != nil {
+	content := bytes.NewBuffer(make([]byte, 0, min(int64(size), limit)+bytes.MinRead))
+	if _, err := content.ReadFrom(io.LimitReader(part, limit)); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBroken, err)
 	}
 
-	return content, nil
+	return content.Bytes(), nil
 }
 
 // about is what the header of a part says.
