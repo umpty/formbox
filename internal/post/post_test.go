@@ -110,18 +110,20 @@ func bodies() share.Limits {
 func start(t *testing.T, rate int) *world {
 	t.Helper()
 
-	return startWith(t, rate, bodies())
+	limits := bodies()
+
+	return startWith(t, rate, &limits)
 }
 
 // startWith divides the memory in another way.
-func startWith(t *testing.T, rate int, limits share.Limits) *world {
+func startWith(t *testing.T, rate int, limits *share.Limits) *world {
 	t.Helper()
 
 	world := &world{now: time.Now()}
 	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), Now: world.clock}))(t)
 	//nolint:gosec // these tokens are colors
 	world.post = assert.Must(post.New(failing{world.store, world}, &post.Options{
-		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Share: limits},
+		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Share: *limits},
 		Public: public, Tokens: "/static/tokens.css", Style: "/static/style.css", Log: slog.New(slog.DiscardHandler), Now: world.clock,
 	}))(t)
 	world.Server = httptest.NewServer(world.post)
@@ -604,7 +606,7 @@ func TestAnswersWhenThereIsNoMemory(t *testing.T) {
 	limits := bodies()
 	limits.Memory, limits.Wait = 100<<10, time.Millisecond
 
-	world := startWith(t, 10, limits)
+	world := startWith(t, 10, &limits)
 	owner := world.form(t, func(one *store.Form) { one.Uploads = true })
 
 	for range 10 {
