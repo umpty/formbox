@@ -62,7 +62,7 @@ Durability: write ahead log with `synchronous=FULL`, on macOS with `fullfsync`, 
 
 1. The key in the path is looked up. Unknown: 404, and nothing is kept.
 2. A body of up to 16 KB is read and takes nothing but its connection. A larger one waits for memory from the share of the visitor at this form, and keeps its connection from then on.
-3. The body is taken apart. The fields that start with `_next`, `_lang` and `_website` are taken out.
+3. The body is taken apart. The fields `_next`, `_lang`, `_once` and `_website` are taken out.
 4. The filter gives the reasons for a suspicion.
 5. The visitor pays from his own rate. His first entries are never suspected because the form is busy. Further ones pay from the rate of the form, and are suspected beyond it. What is suspected anyway has a rate of its own.
 6. Entry, files and deliveries are written in one transaction, if the storage has room for them. A second click only adds to the count of the first copy. It is recognized by a hash of the visitor, his browser and everything he sent, with a secret that ends with the program.

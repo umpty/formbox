@@ -180,7 +180,7 @@ On public collections of messages the filter found between 42 and 73 percent of 
 - An entry that reaches its age before it was sent or marked as done is counted on the page of its form and named in the log.
 - When you delete an entry, or its time is over, its text is overwritten in the database and gone from its journal. Backups and mail that was sent still have it, and so may the disk below, as with any file.
 - The network address of a visitor is not stored, not even in the log, unless you tick it for a form. To limit how much one visitor sends, it is held in memory for a while. The networks that you sign in from are stored for 90 days, so that nobody who guesses passwords keeps you out.
-- A second click is one entry that says how often it was sent, in the list, in both exports and in a webhook. It counts as one when the same visitor sends exactly the same within ten seconds, with his mail address or a file in it, or within an hour with the same value in `_once`. Everything else is an entry of its own, so two people who give the same answer in a poll are two.
+- A second click is one entry that says how often it was sent, in the list and in both exports. A webhook goes out at once, so its `times` is the count at that moment. A second click is when the same visitor sends exactly the same within ten seconds, with his mail address or a file in it, or within an hour with the same value in `_once`. Everything else is an entry of its own, so two people who give the same answer in a poll are two.
 - A form takes files when you tick it. The whole entry with its files is in the database, so one backup has everything.
 - What was refused is counted on the page of the form, with the reason. [The table of shares](docs/architecture.md#shares) has every limit.
 
@@ -188,7 +188,7 @@ On public collections of messages the filter found between 42 and 73 percent of 
 
 ### When the storage fills up
 
-One form takes half of the storage at most, and a quarter of it is reserved in equal parts for all forms, so that nobody who floods one form stops the others. What has files stops a little before what has none. One visitor can store ten of the largest entries in a day. You are told when a fifth is left, or when the largest files no longer fit.
+One form takes half of the storage at most, and a quarter of the storage is reserved in equal parts for all forms, so that nobody who floods one form stops the others. What has files stops a little before what has none. One visitor can store ten of the largest entries in a day. You are told when a fifth is left, or when the largest files no longer fit.
 
 ## Configuration
 

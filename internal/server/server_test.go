@@ -34,7 +34,7 @@ func running(t *testing.T, change func(*server.Settings)) (string, *server.Setti
 	t.Helper()
 
 	settings := assert.Must(parse("data", t.TempDir(), listenOption, "127.0.0.1:0", urlOption, "http://127.0.0.1:0", "min-free", "0"))(t)
-	settings.CleanEvery = 10 * time.Millisecond
+	settings.CleanEvery = 200 * time.Millisecond
 
 	if change != nil {
 		change(settings)
