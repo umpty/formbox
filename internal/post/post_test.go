@@ -97,6 +97,13 @@ func (f failing) Add(arrival *store.Arrival) (string, error) {
 	return f.Store.Add(arrival) //nolint:wrapcheck // passed through
 }
 
+func bodies() share.Limits {
+	return share.Limits{
+		Small: 16 << 10, Least: 128 << 10, Memory: 64 << 20, Each: 48 << 20, Visitor: 32 << 20,
+		Time: time.Minute, Wait: time.Minute, Start: time.Minute, Speed: 1 << 10, Pause: time.Second,
+	}
+}
+
 func start(t *testing.T, rate int) *world {
 	t.Helper()
 
@@ -104,9 +111,7 @@ func start(t *testing.T, rate int) *world {
 	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), Now: world.clock}))(t)
 	//nolint:gosec // these tokens are colors
 	world.post = assert.Must(post.New(failing{world.store, world}, &post.Options{
-		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Share: share.Limits{
-			Places: 100, Each: 50, Memory: 64 << 20, EachMemory: 32 << 20, Time: time.Minute, Start: time.Minute, Speed: 1 << 10, Grace: time.Second,
-		}},
+		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Share: bodies()},
 		Public: public, Tokens: "/static/tokens.css", Style: "/static/style.css", Log: slog.New(slog.DiscardHandler), Now: world.clock,
 	}))(t)
 	world.Server = httptest.NewServer(world.post)
@@ -368,6 +373,8 @@ func TestRefusesWhatIsNoEntry(t *testing.T) {
 	assert.Must(part.Write([]byte("abc")))(t)
 	assert.OK(t, writer.Close())
 
+	long := strings.Repeat("x", 300<<10)
+
 	for _, test := range []struct {
 		name, method, path, kind, body string
 		status                         int
@@ -378,8 +385,10 @@ func TestRefusesWhatIsNoEntry(t *testing.T) {
 		{"another path", http.MethodPost, path + "/x", pairs, "a=1", http.StatusNotFound, noForm},
 		{"a visit", http.MethodGet, path, pairs, "", http.StatusMethodNotAllowed, "only takes what a form sends"},
 		{"json", http.MethodPost, path, jsonKind, "{}", http.StatusBadRequest, "arrived damaged"},
-		{"too much text", http.MethodPost, path, pairs, "a=" + strings.Repeat("x", 300<<10), http.StatusRequestEntityTooLarge, tooLarge},
-		{"too much of anything", http.MethodPost, path, pairs, "a=" + strings.Repeat("x", 800<<10), http.StatusRequestEntityTooLarge, tooLarge},
+		{"too much text", http.MethodPost, path, pairs, "a=" + long, http.StatusRequestEntityTooLarge, tooLarge},
+		{"which goes back", http.MethodPost, path, pairs, "a=" + long, http.StatusRequestEntityTooLarge, ">\n" + long + "</textarea>"},
+		{"too much of anything", http.MethodPost, path, pairs, "b=mine&a=" + long + long + long, http.StatusRequestEntityTooLarge, `value="mine"`},
+		{"much too much", http.MethodPost, path, pairs, "b=mine&a=" + strings.Repeat(long, 20), http.StatusRequestEntityTooLarge, `value="mine"`},
 		{"too many fields", http.MethodPost, path, pairs, strings.Repeat("a=1&", 201), http.StatusRequestEntityTooLarge, tooLarge},
 		{"files", http.MethodPost, path, writer.FormDataContentType(), files.String(), http.StatusUnprocessableEntity, "takes no files"},
 	} {
@@ -389,7 +398,7 @@ func TestRefusesWhatIsNoEntry(t *testing.T) {
 	}
 
 	assert.Equal(t, "nothing stored", len(assert.Must(world.store.List(t.Context(), &store.Filter{}, 0, 9))(t)), 0)
-	assert.Contains(t, world.refused(t), post.Files+" 1", post.TooLarge+" 3", post.Damaged+" 1")
+	assert.Contains(t, world.refused(t), post.Files+" 1", post.TooLarge+" 5", post.Damaged+" 1")
 }
 
 func TestTakesFilesWhenTheFormDoes(t *testing.T) {
@@ -417,7 +426,9 @@ func TestTakesFilesWhenTheFormDoes(t *testing.T) {
 	assert.Equal(t, "two files", send(2, 100<<10).status, http.StatusSeeOther)
 	assert.Equal(t, "stored", len(world.latest(t).Attached), 2)
 	assert.Equal(t, "too many", send(21, 1).status, http.StatusRequestEntityTooLarge)
-	assert.Equal(t, tooLarge, send(1, 2<<20).status, http.StatusRequestEntityTooLarge)
+	large := send(1, 2<<20)
+	assert.Equal(t, tooLarge, large.status, http.StatusRequestEntityTooLarge)
+	assert.Contains(t, large.body, `value="Ann"`)
 
 	world.mutex.Lock()
 	world.fail = store.ErrFull
@@ -474,33 +485,23 @@ func TestOneVisitorCannotUseUpAForm(t *testing.T) {
 	assert.Equal(t, "a little later", world.send(t, owner, nil, "n", "y").status, http.StatusSeeOther)
 }
 
-func TestOneVisitorHasFewPlaces(t *testing.T) {
+// Half an entry holds nothing that somebody else needs, not even of the visitor himself.
+func TestHalfEntriesAreInNobodysWay(t *testing.T) {
 	t.Parallel()
 
 	world := start(t, 10)
 	owner := world.form(t, nil)
 
-	const most = 20
+	for range 200 {
+		conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", world.Listener.Addr().String()))(t)
+		t.Cleanup(func() { assert.Close(t, conn) })
 
-	deadline := time.Now().Add(time.Minute)
-
-	for held := 0; world.send(t, owner, nil, "a", "").status != http.StatusTooManyRequests; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("one visitor has as many places as he wants")
-		}
-
-		if held < most {
-			held++
-
-			conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", world.Listener.Addr().String()))(t)
-			t.Cleanup(func() { assert.Close(t, conn) })
-
-			_, err := io.WriteString(conn, "POST "+post.Prefix+owner.Key+" HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 198.51.100.7\r\nContent-Length: 9\r\n\r\na=")
-			assert.OK(t, err)
-		}
+		_, err := io.WriteString(conn, "POST "+post.Prefix+owner.Key+" HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 198.51.100.7\r\nContent-Length: 9\r\n\r\na=")
+		assert.OK(t, err)
 	}
 
-	assert.Equal(t, "another one", world.send(t, owner, with(nil, 1), "a", "1").status, http.StatusSeeOther)
+	assert.Equal(t, "the same visitor", world.send(t, owner, nil, "a", "1").status, http.StatusSeeOther)
+	assert.Equal(t, "another one", world.send(t, owner, with(nil, 1), "a", "2").status, http.StatusSeeOther)
 }
 
 func TestAFloodIsSuspectedAndThenRefused(t *testing.T) {
@@ -510,8 +511,9 @@ func TestAFloodIsSuspectedAndThenRefused(t *testing.T) {
 	owner, other := world.form(t, nil), world.form(t, nil)
 	count := map[string]int{}
 
-	for number := range 80 {
-		if got := world.send(t, owner, with(nil, number), "n", strconv.Itoa(number)); got.status != http.StatusSeeOther {
+	// Thirty visitors take turns. The first entries of each are his own, and the others share what the form gets.
+	for number := range 180 {
+		if got := world.send(t, owner, with(nil, number%30*250), "n", strconv.Itoa(number)); got.status != http.StatusSeeOther {
 			assert.Contains(t, got.body, "too many messages at once", `value="`+strconv.Itoa(number)+`"`)
 			count["refused"]++
 
@@ -521,9 +523,116 @@ func TestAFloodIsSuspectedAndThenRefused(t *testing.T) {
 		count[world.latest(t).State]++
 	}
 
-	assert.Equal(t, "flood", count, map[string]int{store.New: 6, store.Suspected: 54, "refused": 20})
-	assert.Equal(t, "another form", world.send(t, other, with(nil, 500), "n", "x").status, http.StatusSeeOther)
+	assert.Equal(t, "flood", count, map[string]int{store.New: 60 + 6, store.Suspected: 60, "refused": 54})
+	assert.Equal(t, "another form", world.send(t, other, with(nil, 1), "n", "x").status, http.StatusSeeOther)
 	assert.Equal(t, "is not touched", world.latest(t).State, store.New)
+}
+
+// A few visitors who send as much as they may do not take the form from the others.
+func TestABusyFormDoesNotSuspectSomebodyNew(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 10)
+	owner := world.form(t, nil)
+
+	for number := range 390 {
+		world.send(t, owner, with(nil, number%3*250), "n", strconv.Itoa(number))
+		world.wait(3 * time.Second)
+	}
+
+	suspected, _, err := world.store.Count(t.Context(), &store.Filter{State: store.Suspected})
+	assert.OK(t, err)
+	assert.True(t, "many of the busy ones are suspected", suspected > 100)
+
+	for number := range 30 {
+		assert.Equal(t, "status", world.send(t, owner, with(nil, 1000+number*250), "n", "honest").status, http.StatusSeeOther)
+		assert.Equal(t, "somebody new", world.latest(t).State, store.New)
+		world.wait(time.Second)
+	}
+}
+
+// Somebody with a whole network of IPv6 is still one visitor, or a few.
+func TestOneNetworkDoesNotTakeAForm(t *testing.T) {
+	t.Parallel()
+
+	for name, address := range map[string]string{"56 bits": "2001:db8:1:%x::1", "48 bits": "2001:db8:1:%x00::1"} {
+		world := start(t, 10)
+		owner := world.form(t, nil)
+
+		for number := range 1200 {
+			world.send(t, owner, map[string]string{cameFor: fmt.Sprintf(address, number%256)}, "n", strconv.Itoa(number))
+			world.wait(250 * time.Millisecond)
+		}
+
+		for number := range 30 {
+			assert.Equal(t, name, world.send(t, owner, with(nil, number*250), "n", "honest").status, http.StatusSeeOther)
+			assert.Equal(t, name, world.latest(t).State, store.New)
+		}
+	}
+}
+
+func TestWhatIsSuspectedAnywayDoesNotUseTheRate(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1)
+	owner := world.form(t, nil)
+
+	for number := range 50 {
+		world.send(t, owner, with(nil, number*250), "n", strconv.Itoa(number), "_website", "x")
+	}
+
+	for number := range 9 {
+		world.send(t, owner, with(nil, 100*250), "honest", strconv.Itoa(number))
+		assert.Equal(t, "the entries of somebody who sends some", world.latest(t).State, store.New)
+	}
+}
+
+func TestOneVisitorDoesNotFillTheStorage(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1000)
+	owner := world.form(t, func(one *store.Form) { one.Uploads = true })
+
+	send := func(visitor int, size int) int {
+		var body bytes.Buffer
+
+		writer := multipart.NewWriter(&body)
+		part := assert.Must(writer.CreateFormFile("doc", "a.bin"))(t)
+		assert.Must(part.Write(make([]byte, size)))(t)
+		assert.OK(t, writer.WriteField("n", strconv.Itoa(size)))
+		assert.OK(t, writer.Close())
+
+		return world.call(t, http.MethodPost, post.Prefix+owner.Key, with(map[string]string{kindHeader: writer.FormDataContentType()}, visitor), body.String()).status
+	}
+
+	taken := 0
+
+	for number := range 40 {
+		if send(1, 1<<20-number) == http.StatusSeeOther {
+			taken++
+		}
+
+		world.wait(time.Minute)
+	}
+
+	assert.Equal(t, "the largest ones of a visitor", taken, 17)
+	assert.Contains(t, world.refused(t), post.Greedy+" 23")
+	assert.Equal(t, "a small one still fits", send(1, 1), http.StatusSeeOther)
+	assert.Equal(t, "another visitor", send(251, 1<<20), http.StatusSeeOther)
+
+	world.mutex.Lock()
+	world.fail = store.ErrFull
+	world.mutex.Unlock()
+
+	for range 20 {
+		assert.Equal(t, "what is not stored", send(251, 1<<20), http.StatusServiceUnavailable)
+		world.wait(time.Minute)
+	}
+
+	world.mutex.Lock()
+	world.fail = nil
+	world.mutex.Unlock()
+	assert.Equal(t, "is not counted", send(251, 1<<20-1), http.StatusSeeOther)
 }
 
 func TestAProxyThatHidesVisitorsDoesNotLockThemOut(t *testing.T) {
@@ -540,19 +649,6 @@ func TestAProxyThatHidesVisitorsDoesNotLockThemOut(t *testing.T) {
 	assert.True(t, "it is noticed", world.post.Blind())
 	world.send(t, owner, nil, "n", "with")
 	assert.Equal(t, "address", world.latest(t).Address, "198.51.100.7")
-}
-
-func TestForgetsVisitorsWhenThereAreTooMany(t *testing.T) {
-	t.Parallel()
-
-	world := start(t, 10000)
-	owner := world.form(t, nil)
-
-	for number := range 2100 {
-		assert.Equal(t, "status", world.call(t, http.MethodPost, post.Prefix+owner.Key, with(nil, number), "a=1").status, http.StatusSeeOther)
-	}
-
-	assert.Equal(t, "the same content is one entry", world.latest(t).Copies, 2100)
 }
 
 func TestKnowsEveryLanguage(t *testing.T) {
@@ -580,7 +676,7 @@ func FuzzAnyEntryIsStoredOrRefused(f *testing.F) {
 	id := assert.Must(storage.CreateForm(f.Context(), owner))(f)
 	found := assert.Must(storage.Form(f.Context(), id))(f)
 	public := assert.Must(post.New(storage, &post.Options{
-		Limits: post.Limits{Upload: 1 << 10, Rate: 10000, Share: share.Limits{Places: 10, Each: 10, Memory: 1 << 30, EachMemory: 1 << 30, Time: time.Minute, Start: time.Minute}},
+		Limits: post.Limits{Upload: 1 << 10, Rate: 10000, Share: bodies()},
 		Log:    slog.New(slog.DiscardHandler), Now: time.Now,
 	}))(f)
 

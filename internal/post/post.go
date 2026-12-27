@@ -2,6 +2,7 @@
 package post
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -40,8 +42,15 @@ const (
 	TextBytes = 256 << 10
 	// encoded is how much larger a text gets on its way: three bytes for each one.
 	encoded = 3
-	// skipBytes is how much of an entry that is too large is still taken before the answer.
+	// returnedBytes and returnedFields are how much a visitor gets back of a text that is too large.
+	returnedBytes  = 1 << 20
+	returnedFields = 1000
+	// skipBytes is how much of an entry that is refused is still taken before the answer.
 	skipBytes = 256 << 20
+	// copies is how often a text is in memory while it is taken out of an entry.
+	copies = 4
+	// restBytes is what an entry has around its text and its files.
+	restBytes = 4 << 10
 )
 
 // The fields that are for formbox and not for the owner.
@@ -61,6 +70,7 @@ const (
 	TooMany    = "too many at once"
 	TooFast    = "too many per minute"
 	Alone      = "too many from one visitor"
+	Greedy     = "too much from one visitor in a day"
 	Full       = "storage full"
 	Part       = "part of the storage full"
 	Incomplete = "cut off"
@@ -79,8 +89,23 @@ type Limits struct {
 	Upload int64
 	// Rate is how many entries a form takes per minute in the long run, before they are suspected.
 	Rate int
+	// Storage is the largest size of the data, or zero.
+	Storage int64
 	// Share divides the memory and the places among the forms.
 	Share share.Limits
+}
+
+// Body is the largest size of an entry on its way.
+func (l *Limits) Body() int64 { return TextBytes*encoded + l.Upload }
+
+// budget is how much one visitor can store in a day.
+func (l *Limits) budget() int64 {
+	budget := largestEntries * l.Body()
+	if l.Storage > 0 {
+		budget = min(budget, l.Storage/budgetShare)
+	}
+
+	return max(budget, l.Body())
 }
 
 // Store is what is needed of the storage.
@@ -141,7 +166,7 @@ func New(storage Store, options *Options) (*Post, error) {
 
 	return &Post{
 		store: storage, limits: &options.Limits, public: options.Public, tokens: options.Tokens, style: options.Style, texts: texts, log: options.Log, now: options.Now, pages: parsed,
-		room: share.New(options.Limits.Share), shares: newShares(options.Limits.Rate, options.Now), refused: map[refusal]int64{},
+		room: share.New(&options.Limits.Share), shares: newShares(options.Limits.Rate, options.Limits.budget(), options.Now), refused: map[refusal]int64{},
 	}, nil
 }
 
@@ -199,6 +224,9 @@ type visit struct {
 	filled  *form.Form
 	next    string
 	said    string
+	trapped bool
+	// place is what the body takes while it is on its way.
+	place *share.Body
 }
 
 // ServeHTTP takes one entry, or shows that one was taken.
@@ -280,38 +308,31 @@ func origin(request *http.Request) string {
 }
 
 func (p *Post) take(visit *visit) {
+	owner := share.Owner{Key: visit.form.ID, Visitor: visit.visitor.Household()}
+
 	if visit.visitor.Shared {
 		p.blind.Store(true)
-	} else {
-		leave, entered := p.shares.enter(visit.form.ID, visit.visitor.Network)
-		if !entered {
-			p.refuse(visit, Alone)
-
-			return
-		}
-
-		defer leave()
 	}
 
-	body, leave, problem := p.read(visit)
-	defer leave()
+	visit.place = p.room.Body(visit.writer, owner)
+	defer visit.place.Leave()
 
-	if problem != "" {
-		p.refuse(visit, problem)
+	body, err := p.read(visit)
+	if err != nil {
+		p.unread(visit, err, body)
 
 		return
 	}
 
 	filled, err := form.Read(visit.request.Header.Get("Content-Type"), body, form.Limits{Text: TextBytes, Fields: mostFields, Files: mostFiles})
 	if err != nil {
+		p.salvage(visit, bytes.NewReader(body))
 		p.refuse(visit, reasonOf(err))
 
 		return
 	}
 
-	visit.filled = filled
-	visit.next, visit.said = filled.Take(NextField), filled.Take(LanguageField)
-	trap := filled.Take(TrapField) + filled.Take(otherTrap)
+	p.fill(visit, filled)
 
 	switch {
 	case len(filled.Files) > 0 && !visit.form.Uploads:
@@ -319,8 +340,15 @@ func (p *Post) take(visit *visit) {
 	case filled.Empty():
 		p.answer(visit, http.StatusUnprocessableEntity, sayEmpty)
 	default:
-		p.keep(visit, trap != "")
+		p.keep(visit)
 	}
+}
+
+// fill takes out what is for formbox and not for the owner.
+func (*Post) fill(visit *visit, filled *form.Form) {
+	visit.filled = filled
+	visit.next, visit.said = filled.Take(NextField), filled.Take(LanguageField)
+	visit.trapped = filled.Take(TrapField)+filled.Take(otherTrap) != ""
 }
 
 func reasonOf(err error) string {
@@ -334,67 +362,86 @@ func reasonOf(err error) string {
 	}
 }
 
-// read takes the body, which has to share the memory with others.
-func (p *Post) read(visit *visit) (body []byte, leave func(), problem string) {
-	nothing := func() {}
-
-	limit := int64(TextBytes) * encoded
+// read takes the body, which has to share the memory with others when it is not small.
+func (p *Post) read(visit *visit) ([]byte, error) {
+	limit := int64(TextBytes * encoded)
 	if visit.form.Uploads {
-		limit += p.limits.Upload
+		limit = p.limits.Body()
 	}
 
-	place, err := p.room.Enter(visit.writer, visit.form.ID, 0)
-	if err != nil {
-		return nil, nothing, p.unread(err, Broken)
+	if visit.request.ContentLength > limit {
+		return nil, share.ErrLarge
 	}
 
-	door.Claim(visit.request.Context())
+	return visit.place.Read(visit.request.Body, visit.request.ContentLength, limit, func() { door.Claim(visit.request.Context()) }) //nolint:wrapcheck // unread looks into it
+}
 
-	if visit.request.ContentLength <= limit {
-		body, err = place.Read(http.MaxBytesReader(visit.writer, visit.request.Body, limit), visit.request.ContentLength, limit)
+// unread answers when the body is not taken. The rest of it has to arrive first, or many browsers show no answer.
+func (p *Post) unread(visit *visit, err error, begun []byte) {
+	reason := Incomplete
+
+	switch {
+	case errors.Is(err, share.ErrLarge):
+		reason = TooLarge
+
+		// The text of an entry whose files are too large is worth as much as any other.
+		if visit.place.Hold(returnedBytes*copies, func() {}) == nil {
+			p.salvage(visit, io.MultiReader(bytes.NewReader(begun), visit.place.Arriving(visit.request.Body)))
+		}
+	case errors.Is(err, share.ErrBusy):
+		reason = TooMany
+
+		p.salvage(visit, io.MultiReader(bytes.NewReader(begun), broken{}))
 	}
 
-	if _, large := errors.AsType[*http.MaxBytesError](err); large || visit.request.ContentLength > limit {
-		if err = place.Skip(visit.request.Body, skipBytes); err != nil {
+	if reason != Incomplete {
+		door.Unclaim(visit.request.Context())
+
+		if err := visit.place.Skip(visit.request.Body, skipBytes); err != nil {
 			p.log.Debug("the rest of an entry did not come", "error", err)
 		}
-
-		return nil, place.Leave, TooLarge
 	}
 
-	if err != nil {
-		return nil, place.Leave, p.unread(err, Incomplete)
-	}
-
-	return body, place.Leave, ""
+	p.refuse(visit, reason)
 }
 
-func (p *Post) unread(err error, otherwise string) string {
-	if errors.Is(err, share.ErrBusy) {
-		return TooMany
-	}
+// broken stands for what did not come.
+type broken struct{}
 
-	if otherwise == Broken {
-		p.log.Error("an entry is not read", "error", err)
-	}
+func (broken) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
-	return otherwise
+// salvage finds the text for the visitor, who gets it back.
+func (p *Post) salvage(visit *visit, body io.Reader) {
+	if found := form.Salvage(visit.request.Header.Get("Content-Type"), body, form.Limits{Text: returnedBytes, Fields: returnedFields}); found != nil {
+		p.fill(visit, found)
+	}
 }
 
-func (p *Post) keep(visit *visit, trapped bool) {
-	network := visit.visitor.Network
-	if visit.visitor.Shared {
-		network = ""
-	}
+func (p *Post) keep(visit *visit) {
+	clues := p.judge(visit)
 
-	pace, problem := p.shares.spend(visit.form.ID, network)
+	hurried, problem := p.shares.spend(visit.form.ID, &visit.visitor, spam.Sum(clues) >= spam.Enough)
 	if problem != "" {
 		p.refuse(visit, problem)
 
 		return
 	}
 
-	_, err := p.store.Add(p.arrival(visit, p.judge(visit, trapped, pace == fast)))
+	if hurried {
+		clues = append(clues, spam.Certain(spam.Flood))
+	}
+
+	back, taken := p.shares.store(&visit.visitor, weight(visit.filled))
+	if !taken {
+		p.refuse(visit, Greedy)
+
+		return
+	}
+
+	_, err := p.store.Add(p.arrival(visit, clues))
+	if err != nil {
+		back()
+	}
 
 	switch {
 	case errors.Is(err, store.ErrPart):
@@ -407,6 +454,20 @@ func (p *Post) keep(visit *visit, trapped bool) {
 	default:
 		p.thank(visit)
 	}
+}
+
+// weight is about what an entry takes in the storage. The text is there twice.
+func weight(filled *form.Form) int64 {
+	size := restBytes
+	for _, field := range filled.Fields {
+		size += len(field.Name+field.Value) + len(field.Name+field.Value)
+	}
+
+	for _, file := range filled.Files {
+		size += len(file.Content)
+	}
+
+	return int64(size)
 }
 
 func (p *Post) arrival(visit *visit, clues []spam.Clue) *store.Arrival {
@@ -423,16 +484,15 @@ func (p *Post) arrival(visit *visit, clues []spam.Clue) *store.Arrival {
 	return arrival
 }
 
-func (p *Post) judge(visit *visit, trapped, hurried bool) []spam.Clue {
+func (p *Post) judge(visit *visit) []spam.Clue {
 	var clues []spam.Clue
 
 	for _, one := range []struct {
 		holds bool
 		kind  string
 	}{
-		{trapped, spam.Trap},
+		{visit.trapped, spam.Trap},
 		{visit.origin != "" && !p.isHome(visit), spam.Elsewhere},
-		{hurried, spam.Flood},
 	} {
 		if one.holds {
 			clues = append(clues, spam.Certain(one.kind))
@@ -484,6 +544,8 @@ func (p *Post) refuse(visit *visit, reason string) {
 		status, say = http.StatusRequestEntityTooLarge, sayLarge
 	case TooFast, Alone, TooMany:
 		status, say = http.StatusTooManyRequests, sayBusy
+	case Greedy:
+		status = http.StatusTooManyRequests
 	case Incomplete:
 		status = http.StatusBadRequest
 	case Damaged:

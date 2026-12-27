@@ -5,50 +5,66 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/umpty/formbox/internal/visitor"
 )
 
 const (
 	// calmMinutes is how many minutes of the rate may come at once.
 	calmMinutes = 6
-	// floodTimes is how much more than the rate is still stored, as suspected.
+	// floodTimes is how much more than the rate is stored of those who send for the first time, and as much again of what
+	// is suspected.
 	floodTimes = 10
 
-	visitorEvery  = 10 * time.Second
-	visitorBurst  = 10
-	visitorAtOnce = 4
-	manyVisitors  = 2000
+	// One visitor can send this many entries at once, and as many again in that time.
+	visitorEntries = 10
+	visitorTime    = 100 * time.Second
+	// The first entries of a visitor are not held against him because others send much.
+	firstEntries = 3
+	firstTime    = time.Hour
+	// largestEntries is how many of the largest entries one visitor can store in a day.
+	largestEntries = 10
+	// budgetShare is the part of the storage that is more than one visitor gets.
+	budgetShare = 32
+	day         = 24 * time.Hour
 )
 
 // shares divides what a form gets among the people who fill it in. Everything is in memory only.
 type shares struct {
 	perMinute int
 	now       func() time.Time
+	// stored is what visitors stored, in bytes, whatever the form.
+	stored *visitor.Purse
 
 	mutex sync.Mutex
 	forms map[int64]*portion
 }
 
+// portion is what one form gets. Entries of three kinds have a rate each, so that none takes anything from the others.
 type portion struct {
-	calm, flood *rate.Limiter
-	visitors    map[string]*guest
+	// calm is for those who sent before, first for those who did not, and suspected for what is suspected anyway.
+	calm, first, suspected *rate.Limiter
+
+	entries, firsts *visitor.Purse
 }
 
-type guest struct {
-	limiter *rate.Limiter
-	busy    int
-}
-
-func newShares(perMinute int, now func() time.Time) *shares {
-	return &shares{perMinute: perMinute, now: now, forms: map[int64]*portion{}}
+func newShares(perMinute int, budget int64, now func() time.Time) *shares {
+	return &shares{perMinute: perMinute, now: now, stored: visitor.NewPurse(float64(budget), day), forms: map[int64]*portion{}}
 }
 
 func (s *shares) of(formID int64) *portion {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
 	found, known := s.forms[formID]
 	if !known {
-		limit := rate.Every(time.Minute / time.Duration(s.perMinute))
+		limiter := func(times int) *rate.Limiter {
+			return rate.NewLimiter(rate.Every(time.Minute/time.Duration(s.perMinute*times)), s.perMinute*times*calmMinutes)
+		}
+
 		found = &portion{
-			calm: rate.NewLimiter(limit, s.perMinute*calmMinutes), flood: rate.NewLimiter(limit*floodTimes, s.perMinute*calmMinutes*floodTimes),
-			visitors: map[string]*guest{},
+			calm: limiter(1), first: limiter(floodTimes), suspected: limiter(floodTimes),
+			entries: visitor.NewPurse(visitorEntries, visitorTime), firsts: visitor.NewPurse(firstEntries, firstTime),
 		}
 		s.forms[formID] = found
 	}
@@ -56,83 +72,40 @@ func (s *shares) of(formID int64) *portion {
 	return found
 }
 
-// guest finds what one visitor has left of a form. When there are too many, those who have everything left are forgotten,
-// and after that all of them.
-func (s *portion) guest(network string, now time.Time) *guest {
-	found, known := s.visitors[network]
-	if known {
-		return found
-	}
-
-	if len(s.visitors) >= manyVisitors {
-		for name, one := range s.visitors {
-			if one.busy == 0 && one.limiter.TokensAt(now) >= visitorBurst {
-				delete(s.visitors, name)
-			}
-		}
-	}
-
-	if len(s.visitors) >= manyVisitors {
-		for name, one := range s.visitors {
-			if one.busy == 0 {
-				delete(s.visitors, name)
-			}
-		}
-	}
-
-	found = &guest{limiter: rate.NewLimiter(rate.Every(visitorEvery), visitorBurst)}
-	s.visitors[network] = found
-
-	return found
-}
-
-// enter takes one of the places that a visitor has at a form. The result gives it back.
-func (s *shares) enter(formID int64, network string) (leave func(), entered bool) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-
-	guest := s.of(formID).guest(network, s.now())
-	if guest.busy >= visitorAtOnce {
-		return nil, false
-	}
-
-	guest.busy++
-
-	return func() {
-		s.mutex.Lock()
-		defer s.mutex.Unlock()
-
-		guest.busy--
-	}, true
-}
-
-type pacing int
-
-const (
-	calm pacing = iota
-	fast
-)
-
 // spend counts an entry, or gives the reason to refuse it. A visitor pays first, so that one alone cannot use up what the
-// form gets.
-func (s *shares) spend(formID int64, network string) (pace pacing, problem string) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-
+// form gets. Nobody is suspected because of others: that takes more than a few entries of his own.
+func (s *shares) spend(formID int64, from *visitor.Visitor, suspected bool) (hurried bool, problem string) { //nolint:revive // it says which rate the entry uses
 	now := s.now()
 	part := s.of(formID)
 
-	if network != "" && !part.guest(network, now).limiter.AllowN(now, 1) {
-		return fast, Alone
+	if !from.Shared && !part.entries.Take(from, 1, now) {
+		return false, Alone
 	}
 
-	if !part.flood.AllowN(now, 1) {
-		return fast, TooFast
+	switch {
+	case suspected:
+	case !from.Shared && part.firsts.Take(from, 1, now) && part.first.AllowN(now, 1), part.calm.AllowN(now, 1):
+		return false, ""
+	default:
+		hurried = true
 	}
 
-	if !part.calm.AllowN(now, 1) {
-		return fast, ""
+	if !part.suspected.AllowN(now, 1) {
+		return hurried, TooFast
 	}
 
-	return calm, ""
+	return hurried, ""
+}
+
+// store takes room from what a visitor can store in a day. The result gives it back when it was not used.
+func (s *shares) store(from *visitor.Visitor, size int64) (back func(), taken bool) {
+	if from.Shared {
+		return func() {}, true
+	}
+
+	if !s.stored.Take(from, float64(size), s.now()) {
+		return nil, false
+	}
+
+	return func() { s.stored.Give(from, float64(size), s.now()) }, true
 }

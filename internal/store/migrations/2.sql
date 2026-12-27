@@ -1,0 +1,4 @@
+CREATE TABLE networks (
+  network TEXT PRIMARY KEY,
+  seen_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;

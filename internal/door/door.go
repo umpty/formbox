@@ -6,13 +6,15 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 )
 
 const (
-	// grace is how long a connection may take to ask for something before its place can be given away.
-	grace = time.Second
+	// youth is the age that a connection gets at most when it asks for something. Whoever only asks for things that are
+	// open to all stays older than somebody who just came.
+	youth = 500 * time.Millisecond
 	look  = 50 * time.Millisecond
 )
 
@@ -24,19 +26,31 @@ type Listener struct {
 
 	limit int
 
-	mutex sync.Mutex
-	// The time is when the connection came or when its latest claim ended. It is zero while it is claimed.
-	open   map[*connection]time.Time
+	mutex  sync.Mutex
+	open   map[*connection]*place
+	peers  map[netip.Addr]*peer
 	left   chan struct{}
 	closed chan struct{}
 	once   sync.Once
 }
 
-// Listen wraps a listener. Beyond the limit a new connection takes the place of the one that nobody has claimed for the
-// longest time. Otherwise somebody could hold every place, by saying nothing or by asking for things that are open to all.
+type place struct {
+	// since is when the connection came or when its latest claim ended. It is zero while it is claimed.
+	since time.Time
+	peer  *peer
+}
+
+// peer is the other end of connections: a visitor, or a proxy with everybody behind it.
+type peer struct {
+	open, unclaimed int
+}
+
+// Listen wraps a listener. Beyond the limit a new connection takes the place of one that nobody has claimed, of the peer
+// that has the most of them, the oldest. Otherwise somebody could hold every place, by saying nothing or by asking for
+// things that are open to all.
 func Listen(inner net.Listener, limit int) *Listener {
 	return &Listener{
-		Listener: inner, limit: limit, open: map[*connection]time.Time{}, left: make(chan struct{}, 1), closed: make(chan struct{}),
+		Listener: inner, limit: limit, open: map[*connection]*place{}, peers: map[netip.Addr]*peer{}, left: make(chan struct{}, 1), closed: make(chan struct{}),
 	}
 }
 
@@ -66,38 +80,89 @@ func (l *Listener) enter(conn *connection) bool {
 	defer l.mutex.Unlock()
 
 	if len(l.open) >= l.limit {
-		stranger := l.longestStranger()
+		stranger := l.stranger()
 		if stranger == nil || !l.end(stranger) {
 			return false
 		}
 	}
 
-	l.open[conn] = time.Now()
+	address := peerOf(conn)
+
+	from, known := l.peers[address]
+	if !known {
+		from = &peer{}
+		l.peers[address] = from
+	}
+
+	from.open++
+	from.unclaimed++
+	l.open[conn] = &place{since: time.Now(), peer: from}
 
 	return true
 }
 
-func (l *Listener) longestStranger() *connection {
-	var longest *connection
+// peerOf returns the address of the other end, and with IPv6 the network, because one visitor has all of it.
+func peerOf(conn net.Conn) netip.Addr {
+	const networkBits = 64
 
-	since := time.Now().Add(-grace)
+	remote, ok := conn.RemoteAddr().(*net.TCPAddr)
+	if !ok {
+		return netip.Addr{}
+	}
 
-	for conn, idle := range l.open {
-		if !idle.IsZero() && idle.Before(since) {
-			longest, since = conn, idle
+	address := remote.AddrPort().Addr().WithZone("").Unmap()
+	if network, err := address.Prefix(networkBits); address.Is6() && err == nil {
+		return network.Addr()
+	}
+
+	return address
+}
+
+// stranger finds the connection that goes for a new one.
+func (l *Listener) stranger() *connection {
+	var (
+		found *connection
+		best  *place
+	)
+
+	for conn, one := range l.open {
+		if one.since.IsZero() {
+			continue
+		}
+
+		if best == nil || one.peer.unclaimed > best.peer.unclaimed || one.peer.unclaimed == best.peer.unclaimed && one.since.Before(best.since) {
+			found, best = conn, one
 		}
 	}
 
-	return longest
+	return found
 }
 
 // end closes a connection to make room. The caller holds the lock.
 func (l *Listener) end(conn *connection) bool {
-	delete(l.open, conn)
+	l.remove(conn)
 
 	err := conn.Conn.Close()
 
 	return err == nil || errors.Is(err, net.ErrClosed)
+}
+
+func (l *Listener) remove(conn *connection) {
+	one, found := l.open[conn]
+	if !found {
+		return
+	}
+
+	delete(l.open, conn)
+
+	one.peer.open--
+	if !one.since.IsZero() {
+		one.peer.unclaimed--
+	}
+
+	if one.peer.open == 0 {
+		delete(l.peers, peerOf(conn))
+	}
 }
 
 // mark notes when the claim of a connection ended, or that somebody claimed it when the time is zero.
@@ -105,18 +170,36 @@ func (l *Listener) mark(conn *connection, since time.Time) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 
-	if idle, found := l.open[conn]; found && (since.IsZero() || idle.IsZero()) {
-		l.open[conn] = since
+	one, found := l.open[conn]
+	if !found || since.IsZero() == one.since.IsZero() {
+		return
+	}
+
+	if one.since = since; since.IsZero() {
+		one.peer.unclaimed--
+	} else {
+		one.peer.unclaimed++
 	}
 
 	l.wake()
+}
+
+// asks notes the start of a request. A connection that was open for long would be the first to go otherwise.
+func (l *Listener) asks(conn *connection) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	youngest := time.Now().Add(-youth)
+	if one, found := l.open[conn]; found && !one.since.IsZero() && one.since.Before(youngest) {
+		one.since = youngest
+	}
 }
 
 func (l *Listener) leave(conn *connection) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 
-	delete(l.open, conn)
+	l.remove(conn)
 	l.wake()
 }
 
@@ -165,6 +248,13 @@ func Claim(ctx context.Context) { markContext(ctx, time.Time{}) }
 
 // Unclaim ends a claim early, because the request turned out to deserve none.
 func Unclaim(ctx context.Context) { markContext(ctx, time.Now()) }
+
+// Asks notes the start of a request.
+func Asks(ctx context.Context) {
+	if conn, ok := ctx.Value(contextKey{}).(*connection); ok {
+		conn.listener.asks(conn)
+	}
+}
 
 func markContext(ctx context.Context, since time.Time) {
 	if conn, ok := ctx.Value(contextKey{}).(*connection); ok {

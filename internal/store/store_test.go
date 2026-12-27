@@ -655,6 +655,27 @@ func TestAPasswordEndsSessions(t *testing.T) {
 	assert.True(t, "a new password", !valid(secret) && assert.Must(world.Password(t.Context()))(t) == "new")
 }
 
+func TestRemembersWhereTheOwnerSignedIn(t *testing.T) {
+	t.Parallel()
+
+	world := open(t)
+	known := func(number int) bool { return assert.Must(world.Remembers(t.Context(), strconv.Itoa(number)))(t) }
+
+	for number := range 25 {
+		assert.OK(t, world.Remember(t.Context(), strconv.Itoa(number)))
+		world.wait(time.Hour)
+	}
+
+	assert.True(t, "the last twenty", !known(4) && known(5) && known(24) && !known(25))
+	world.wait(80 * day)
+	assert.OK(t, world.Remember(t.Context(), "24"))
+	world.wait(20 * day)
+	assert.True(t, "for some time", !known(23) && known(24))
+
+	assert.OK(t, world.SetPassword(t.Context(), "new"))
+	assert.True(t, "until the password is changed", !known(24))
+}
+
 func TestOneServerForEachDirectory(t *testing.T) {
 	t.Parallel()
 
@@ -688,15 +709,16 @@ func TestMigratesAndRefuses(t *testing.T) {
 	assert.OK(t, world.Close())
 
 	options := store.Options{Directory: world.options.Directory}
+	copied := fmt.Sprintf("formbox-format-%d.db", store.Format())
 	_, err := store.OpenWith(t.Context(), options, "ALTER TABLE entries ADD COLUMN x TEXT", "nonsense")
-	assert.True(t, "a failure names the copy", err != nil && strings.Contains(err.Error(), "formbox-format-1.db"))
+	assert.True(t, "a failure names the copy", err != nil && strings.Contains(err.Error(), copied))
 
-	assert.OK(t, os.Remove(filepath.Join(options.Directory, "formbox-format-1.db")))
+	assert.OK(t, os.Remove(filepath.Join(options.Directory, copied)))
 	fresh := store.Options{Directory: t.TempDir()}
 	newer := assert.Must(store.OpenWith(t.Context(), fresh, "ALTER TABLE entries ADD COLUMN x TEXT"))(t)
 	assert.OK(t, newer.Close())
 
-	_, missing := os.Stat(filepath.Join(fresh.Directory, "formbox-format-1.db"))
+	_, missing := os.Stat(filepath.Join(fresh.Directory, copied))
 	assert.Is(t, "the copy is gone, because it holds what is deleted later", missing, os.ErrNotExist)
 
 	_, err = store.Open(t.Context(), fresh)
@@ -709,6 +731,34 @@ func TestMigratesAndRefuses(t *testing.T) {
 	assert.Is(t, "another file", err, store.ErrForeign)
 
 	world.Store = assert.Must(store.Open(t.Context(), world.options))(t)
+}
+
+// The files were written by the program as it was then.
+func TestReadsOlderFormats(t *testing.T) {
+	t.Parallel()
+
+	files := assert.Must(filepath.Glob("testdata/format-*.db"))(t)
+	assert.True(t, "there are some", len(files) > 0)
+
+	for _, file := range files {
+		directory := t.TempDir()
+		assert.OK(t, os.WriteFile(filepath.Join(directory, "formbox.db"), assert.Must(os.ReadFile(file))(t), 0o600)) //nolint:gosec // it is a file of this test
+
+		opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
+		forms := assert.Must(opened.Forms(t.Context()))(t)
+		assert.Equal(t, "forms", []any{forms[0].Name, forms[0].New, forms[0].Suspected, forms[1].Name, forms[1].New, forms[1].Suspected}, []any{"Contact", int64(2), int64(1), "Poll", int64(1), int64(1)})
+
+		filter := &store.Filter{FormID: forms[0].ID, Text: "lamp"}
+		lines := assert.Must(opened.List(t.Context(), filter, 0, 10))(t)
+		entry := assert.Must(opened.Entry(t.Context(), lines[0].UID))(t)
+		assert.Equal(t, "an entry", []any{entry.Title, entry.Copies, len(entry.Attached), len(entry.Deliveries), entry.Site}, []any{"Ann", 1, 1, 1, "https://www.example.com"})
+
+		_, latest, err := opened.Count(t.Context(), filter)
+		assert.OK(t, err)
+		assert.Must(opened.Delete(t.Context(), filter, latest))(t)
+		assert.Equal(t, "left", assert.Must(opened.Text(t.Context(), "SELECT count(*) || ' ' || (SELECT count(*) FROM files) || ' ' || (SELECT sum(count) FROM holdings) FROM entries"))(t), "4 0 4")
+		assert.OK(t, opened.Close())
+	}
 }
 
 func TestWritesBackups(t *testing.T) {

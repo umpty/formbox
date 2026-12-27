@@ -70,3 +70,6 @@ func (s *Store) Plan(ctx context.Context, query string) (string, error) {
 
 	return strings.Join(steps, "\n"), err
 }
+
+// Format is the version of the format that this program writes.
+func Format() int { return len(migrations()) }

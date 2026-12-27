@@ -48,6 +48,7 @@ const (
 var errRefused = errors.New("connect: refused")
 
 type world struct {
+	pages   *web.Web
 	store   *store.Store
 	client  *http.Client
 	address string
@@ -82,6 +83,7 @@ func start(t *testing.T, server *mail.Server) *world {
 			return world.mail
 		}, Upload: 1 << 20, Blind: func() bool { return world.blind },
 	}))(t)
+	world.pages = pages
 	listener.Config.Handler = pages
 	listener.Start()
 

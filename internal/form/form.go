@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"strings"
@@ -85,11 +86,62 @@ func Read(kind string, body []byte, limits Limits) (*Form, error) {
 
 	reading := reader{limits: limits, form: &Form{}}
 
+	return reading.read(media, bytes.NewReader(body), parameters["boundary"])
+}
+
+// Salvage takes only the text out of a form that is not stored, so that the visitor gets it back. Of one that ends
+// early or is too large it takes the fields that are complete. It returns nothing when there are none.
+func Salvage(kind string, body io.Reader, limits Limits) *Form {
+	media, parameters, err := mime.ParseMediaType(kind)
+	if err != nil {
+		return nil
+	}
+
+	reading := reader{limits: limits, form: &Form{}, textOnly: true}
+
+	// The error is why it was not stored in the first place.
+	_, _ = reading.read(media, body, parameters["boundary"]) //nolint:errcheck // see above
+	if len(reading.form.Fields) == 0 {
+		return nil
+	}
+
+	reading.form.decode()
+
+	return reading.form
+}
+
+type reader struct {
+	limits Limits
+	form   *Form
+	text   int
+	// textOnly leaves the files out.
+	textOnly bool
+}
+
+func (r *reader) read(media string, body io.Reader, boundary string) (*Form, error) {
+	// A byte takes up to three on its way, and names and values have signs between them.
+	const encoded = 4
+
+	var err error
+
 	switch media {
 	case "application/x-www-form-urlencoded":
-		err = reading.pairs(string(body))
+		var all []byte
+
+		all, err = io.ReadAll(io.LimitReader(body, int64(r.limits.Text)*encoded+1))
+		if len(all) > r.limits.Text*encoded {
+			err = ErrText
+		}
+
+		if err != nil {
+			all = all[:bytes.LastIndexByte(all, '&')+1]
+		}
+
+		if err == nil || r.textOnly {
+			err = errors.Join(err, r.pairs(string(all)))
+		}
 	case "multipart/form-data":
-		err = reading.parts(body, parameters["boundary"])
+		err = r.parts(body, boundary)
 	default:
 		err = ErrKind
 	}
@@ -98,15 +150,9 @@ func Read(kind string, body []byte, limits Limits) (*Form, error) {
 		return nil, err
 	}
 
-	reading.form.decode()
+	r.form.decode()
 
-	return reading.form, nil
-}
-
-type reader struct {
-	limits Limits
-	form   *Form
-	text   int
+	return r.form, nil
 }
 
 func (r *reader) pairs(body string) error {
@@ -147,12 +193,12 @@ func (r *reader) weigh(count int) error {
 	return nil
 }
 
-func (r *reader) parts(body []byte, boundary string) error {
+func (r *reader) parts(body io.Reader, boundary string) error {
 	if boundary == "" {
 		return ErrBroken
 	}
 
-	parts := multipart.NewReader(bytes.NewReader(body), boundary)
+	parts := multipart.NewReader(body, boundary)
 
 	for {
 		part, err := parts.NextRawPart()
@@ -178,7 +224,16 @@ func (r *reader) part(part *multipart.Part) error {
 
 	name, file := about.field, about.file
 
-	content, err := io.ReadAll(part)
+	if about.isFile && r.textOnly {
+		return nil
+	}
+
+	limit := int64(math.MaxInt64)
+	if !about.isFile {
+		limit = int64(r.limits.Text-r.text) + 1
+	}
+
+	content, err := io.ReadAll(io.LimitReader(part, limit))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrBroken, err)
 	}

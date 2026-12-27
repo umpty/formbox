@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -34,7 +33,10 @@ var (
 	ErrCommon = errors.New("too easy to guess")
 )
 
-var errHash = errors.New("the stored password is damaged")
+var (
+	errHash = errors.New("the stored password is damaged")
+	errTurn = errors.New("too many passwords to check")
+)
 
 // CheckPassword tells whether a password is good enough.
 func CheckPassword(password string) error {
@@ -108,15 +110,17 @@ func matches(stored, password string) (bool, error) {
 	return subtle.ConstantTimeCompare(got, hash) == 1, nil
 }
 
-// signIn tells whether the password is right. The turn lets only one be checked at a time, because each takes much memory.
-func (w *Web) signIn(ctx context.Context, turn *sync.Mutex, password string) (bool, error) {
+// signIn tells whether the password is right. The turns let only one be checked at a time.
+func (w *Web) signIn(ctx context.Context, turns *turns, tried float64, password string) (bool, error) {
 	stored, err := w.store.Password(ctx)
 	if err != nil || stored == "" || utf8.RuneCountInString(password) > longest {
 		return false, err //nolint:wrapcheck // the storage says what it was doing
 	}
 
-	turn.Lock()
-	defer turn.Unlock()
+	if !turns.take(ctx, tried) {
+		return false, errTurn
+	}
+	defer turns.leave()
 
 	return matches(stored, password)
 }

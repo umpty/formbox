@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/time/rate"
-
 	"github.com/umpty/formbox/internal/visitor"
 )
 
@@ -121,7 +119,7 @@ func (w *Web) setup(writer http.ResponseWriter, request *http.Request) error {
 		return w.showStatus(writer, request, status, setupPage, &page{Title: setupTitle, Data: signInForm{Field: field, Error: problem}})
 	}
 
-	if !w.mayTry(visitor.Of(request).Network) {
+	if from := visitor.Of(request); !w.tries.Take(&from, 1, w.options.Now()) {
 		return again(http.StatusTooManyRequests, "code", messageWait)
 	}
 
@@ -171,11 +169,11 @@ func (w *Web) login(writer http.ResponseWriter, request *http.Request) error {
 		return w.showStatus(writer, request, status, loginPage, &page{Title: signInTitle, Data: signInForm{To: to, Error: problem}})
 	}
 
-	if !w.mayTry(visitor.Of(request).Network) {
+	valid, err := w.guess(request)
+	if errors.Is(err, errTurn) {
 		return again(http.StatusTooManyRequests, messageWait)
 	}
 
-	valid, err := w.signIn(request.Context(), &w.guessing, request.PostFormValue("password"))
 	if err != nil {
 		return err
 	}
@@ -187,10 +185,37 @@ func (w *Web) login(writer http.ResponseWriter, request *http.Request) error {
 	return w.enter(writer, request, localPath(to))
 }
 
+// guess checks a password of somebody who is not signed in. Who signed in from the same network before has tries and
+// turns that nobody else can use up.
+func (w *Web) guess(request *http.Request) (bool, error) {
+	from := visitor.Of(request)
+
+	known, err := w.store.Remembers(request.Context(), from.Network)
+	if err != nil {
+		return false, err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	turns, take := &w.guessing, w.tries.Take
+	if known {
+		turns, take = &w.returning, w.tries.TakeAlone
+	}
+
+	now := w.options.Now()
+	if !take(&from, 1, now) {
+		return false, errTurn
+	}
+
+	return w.signIn(request.Context(), turns, w.tries.Spent(&from, now), request.PostFormValue("password"))
+}
+
 func (w *Web) enter(writer http.ResponseWriter, request *http.Request, to string) error {
 	secret, err := w.store.NewSession(request.Context())
 	if err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	if err := w.store.Remember(request.Context(), visitor.Of(request).Network); err != nil {
+		w.options.Log.Error("the network of the owner is not remembered", "error", err)
 	}
 
 	http.SetCookie(writer, w.cookie(secret, cookieLife))
@@ -221,24 +246,6 @@ func (w *Web) Knows(request *http.Request) bool {
 	}
 
 	return valid
-}
-
-// mayTry limits how often one visitor or one session may guess a password or a code.
-func (w *Web) mayTry(who string) bool {
-	w.mutex.Lock()
-	defer w.mutex.Unlock()
-
-	if len(w.senders) >= knownSenders {
-		clear(w.senders)
-	}
-
-	limiter, found := w.senders[who]
-	if !found {
-		limiter = rate.NewLimiter(rate.Every(triesPerTime), tries)
-		w.senders[who] = limiter
-	}
-
-	return limiter.AllowN(w.options.Now(), 1)
 }
 
 // localPath only lets a path of this site through.
