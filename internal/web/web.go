@@ -333,7 +333,7 @@ type page struct {
 	Section string
 	Public  string
 	Trouble []store.Trouble
-	Full    bool
+	Usage   store.Usage
 	Data    any
 }
 
@@ -355,7 +355,7 @@ func (w *Web) showStatus(writer http.ResponseWriter, request *http.Request, stat
 			return err //nolint:wrapcheck // the storage says what it was doing
 		}
 
-		content.Trouble, content.Full = trouble, usage.Full
+		content.Trouble, content.Usage = trouble, usage
 	}
 
 	var buffer strings.Builder

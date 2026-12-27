@@ -44,13 +44,13 @@ Everything is in `formbox.db` in the data directory, which only its owner can re
 | Table | Holds |
 |---|---|
 | `forms` | Name, key of the address, sites, recipients, webhook and its secret, retention |
-| `entries` | One row per entry: fields as JSON in their order, the same text folded for the search, the reasons for a suspicion, a hash of the content to recognize a second copy |
+| `entries` | One row per entry: fields as JSON in their order, the same text folded for the search, the reasons for a suspicion, a hash to recognize a second click |
 | `files` | Uploaded files with their content |
 | `deliveries` | One row per entry and recipient: state, attempts, last error. A row without an entry is a summary |
 | `refusals` | How many entries a form refused, by reason |
 | `holdings` | How many entries a form holds and how much room they take. Triggers keep it |
-| `clock` | How long the data is in use, and the time on the wall at the latest look |
-| `account`, `sessions` | Hash of the password, hashes of session identifiers |
+| `clock` | How long the data is in use, the time on the wall at the latest look, and what that clock did |
+| `account`, `sessions`, `networks` | Hash of the password, hashes of session identifiers, networks that the owner signed in from |
 
 A migration runs in one transaction, after a copy of the file was made next to it. The copy is removed when the migration is done, because it would keep what is deleted later. A file with a newer format is refused and left as it is.
 
@@ -65,7 +65,7 @@ Durability: write ahead log with `synchronous=FULL`, on macOS with `fullfsync`, 
 3. The body is taken apart. The fields that start with `_next`, `_lang` and `_website` are taken out.
 4. The filter gives the reasons for a suspicion.
 5. The visitor pays from his own rate. His first entries are never suspected because the form is busy. Further ones pay from the rate of the form, and are suspected beyond it. What is suspected anyway has a rate of its own.
-6. Entry, files and deliveries are written in one transaction, if the storage has room for them. The same content within ten minutes only adds to the count of the first copy.
+6. Entry, files and deliveries are written in one transaction, if the storage has room for them. A second click only adds to the count of the first copy. It is recognized by a hash of the visitor, his browser and everything he sent, with a secret that ends with the program.
 7. After the commit the visitor is sent on to the page of the owner or to a page that thanks him, so that a reload does not send the form again. Any fault before that answers with the text that he wrote, in a form that sends it again. The rest of the body is read first, because many browsers show a broken connection when the answer comes too early.
 
 ### A mail
@@ -86,6 +86,8 @@ After 30 mails about a form in an hour the next entries come in one summary an h
 ## Time
 
 Clocks are set, jump and go back. So the age of an entry is not the difference of two times on the wall. The server counts how long the data is in use, in `clock`, and every entry notes that count. Between two runs at most one day is added. A clock that jumps ahead deletes nothing, and data that was switched off for long stays longer.
+
+A machine without a battery for its clock starts with a wrong time each day, and would add a day each time. So the server remembers how far the clock leapt ahead. When it goes back, what it had added to the age is taken back, the latest first, also from the entries that came since. In doubt entries stay longer.
 
 The next attempt of a delivery is a time on the wall. When the clock goes back, by more than a minute, all of them go back with it. One that is more than 24 hours away was planned by a clock that was wrong, and becomes due.
 
@@ -122,7 +124,7 @@ Nobody knows who fills in a form, so every visitor is a stranger. Nothing that i
 | Size of an entry | 256 KB of text, 200 fields, 20 files, `--max-upload` for all files | | | |
 | What comes after an entry was refused | | | 256 MB, at the same speed. It is thrown away. Up to 1 MB of text goes back | |
 | Rate | | First entries: ten times `--rate`. Further ones: `--rate` a minute, and beyond that they are suspected. Suspected ones: ten times `--rate`. Six minutes of each at once | 10 at once, then one every 10 seconds, for each form. Three in an hour are first entries | Each of the three rates |
-| Storage | `--max-storage` | A half. An eighth for what is suspected | Ten of the largest entries in a day, or 1/32 of the storage when that is less | An eighth for suspected entries of others: all of them get a quarter |
+| Storage | `--max-storage`, and no more than what the disk has | A half. An eighth for what is suspected. Entries with files leave an eighth of the part of the form and a sixteenth of the whole to those without | Ten of the largest entries in a day, or 1/32 of the storage when that is less, but at least one | A quarter of the storage, in equal parts for all forms. All suspected entries together get a quarter |
 | Free space between two looks at the disk, a second | A half of what is free above `--min-free`, because the journal needs as much again | What is stored counts, what is refused does not | | |
 | Writing to the disk | One writer | As much as the rates let through, and refusals as one row for each reason every five seconds | | |
 | Mail | 4 on their way | One at a time, 30 an hour, then summaries | | |

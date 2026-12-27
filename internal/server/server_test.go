@@ -19,12 +19,15 @@ import (
 	"time"
 
 	"github.com/umpty/formbox/internal/assert"
+	"github.com/umpty/formbox/internal/form"
 	"github.com/umpty/formbox/internal/mail"
 	"github.com/umpty/formbox/internal/mailtest"
 	"github.com/umpty/formbox/internal/post"
 	"github.com/umpty/formbox/internal/server"
 	"github.com/umpty/formbox/internal/store"
 )
+
+const called = "Contact"
 
 // running starts a server that looks after its data all the time, and returns its address.
 func running(t *testing.T, change func(*server.Settings)) (string, *server.Settings) {
@@ -97,10 +100,10 @@ func TestTellsAboutSuspectedEntries(t *testing.T) {
 	beside := assert.Must(store.Open(t.Context(), store.Options{Directory: settings.Data, Beside: true}))(t)
 	defer assert.Close(t, beside)
 
-	id := assert.Must(beside.CreateForm(t.Context(), &store.Form{Name: "Contact", KeepDays: 30, Recipients: []string{"owner@example.org"}}))(t)
-	form := assert.Must(beside.Form(t.Context(), id))(t)
+	id := assert.Must(beside.CreateForm(t.Context(), &store.Form{Name: called, KeepDays: 30, Recipients: []string{"owner@example.org"}}))(t)
+	made := assert.Must(beside.Form(t.Context(), id))(t)
 
-	assert.Equal(t, "sent", status(t, address+post.Prefix+form.Key, url.Values{"name": {"Eve"}, post.TrapField: {"x"}}), http.StatusOK)
+	assert.Equal(t, "sent", status(t, address+post.Prefix+made.Key, url.Values{"name": {"Eve"}, post.TrapField: {"x"}}), http.StatusOK)
 
 	_, content, _ := strings.Cut(<-fake.Mails, "DATA\n")
 	summary := assert.Must(netmail.ReadMessage(strings.NewReader(content)))(t)
@@ -109,7 +112,21 @@ func TestTellsAboutSuspectedEntries(t *testing.T) {
 	assert.Lacks(t, string(text), "Eve")
 
 	assert.OK(t, beside.DeleteForm(t.Context(), id))
-	assert.Equal(t, "deleted", status(t, address+post.Prefix+form.Key, url.Values{"name": {"Eve"}}), http.StatusNotFound)
+	assert.Equal(t, "deleted", status(t, address+post.Prefix+made.Key, url.Values{"name": {"Eve"}}), http.StatusNotFound)
+}
+
+func says(t *testing.T, address string) string {
+	t.Helper()
+
+	request := assert.Must(http.NewRequestWithContext(t.Context(), http.MethodGet, address, http.NoBody))(t)
+
+	response, err := http.DefaultClient.Do(request)
+	assert.OK(t, err)
+
+	text := assert.Must(io.ReadAll(response.Body))(t)
+	assert.OK(t, response.Body.Close())
+
+	return strconv.Itoa(response.StatusCode) + " " + string(text)
 }
 
 func TestSaysWhenItIsNotReady(t *testing.T) {
@@ -119,8 +136,24 @@ func TestSaysWhenItIsNotReady(t *testing.T) {
 	assert.Equal(t, "alive", status(t, address+"/healthz", nil), http.StatusOK)
 	assert.Equal(t, "full", status(t, address+"/readyz", nil), http.StatusServiceUnavailable)
 
-	address, _ = running(t, nil)
-	assert.Equal(t, "ready", status(t, address+"/readyz", nil), http.StatusOK)
+	address, settings := running(t, func(settings *server.Settings) { settings.MaxStorage = 64 << 20 })
+	assert.Equal(t, "ready", says(t, address+"/readyz"), "200 ok\n")
+
+	beside := assert.Must(store.Open(t.Context(), store.Options{Directory: settings.Data, Beside: true, MaxStorage: settings.MaxStorage}))(t)
+	defer assert.Close(t, beside)
+
+	fill := func(size int, until store.Level) {
+		t.Helper()
+
+		id := assert.Must(beside.CreateForm(t.Context(), &store.Form{Name: called}))(t)
+
+		for usage := assert.Must(beside.Usage(t.Context()))(t); usage.Worst() < until; usage = assert.Must(beside.Usage(t.Context()))(t) {
+			assert.Must(beside.Add(&store.Arrival{Form: &store.Form{ID: id}, Fields: []form.Field{{Name: "a", Value: strings.Repeat("x", size)}}}))(t)
+		}
+	}
+
+	fill(200<<10, store.Tight)
+	assert.Equal(t, "in time", says(t, address+"/readyz"), "200 ok, but the part of the storage for a form is almost full\n")
 	assert.Equal(t, "too large", status(t, address+"/login", url.Values{"password": {strings.Repeat("x", 300<<10)}}), http.StatusRequestEntityTooLarge)
 }
 
@@ -145,12 +178,12 @@ func TestABodyOnItsWayKeepsItsConnection(t *testing.T) {
 	beside := assert.Must(store.Open(t.Context(), store.Options{Directory: settings.Data, Beside: true}))(t)
 	defer assert.Close(t, beside)
 
-	id := assert.Must(beside.CreateForm(t.Context(), &store.Form{Name: "Contact", KeepDays: 30}))(t)
-	form := assert.Must(beside.Form(t.Context(), id))(t)
+	id := assert.Must(beside.CreateForm(t.Context(), &store.Form{Name: called, KeepDays: 30}))(t)
+	made := assert.Must(beside.Form(t.Context(), id))(t)
 
 	const large = 30000
 
-	head := "POST " + post.Prefix + form.Key + " HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "
+	head := "POST " + post.Prefix + made.Key + " HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "
 	small := begin(t, address, head+"9\r\n\r\nname=")
 	conn := begin(t, address, head+strconv.Itoa(large)+"\r\n\r\nname="+strings.Repeat("x", large-6))
 

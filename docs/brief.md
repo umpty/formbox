@@ -86,7 +86,7 @@ In [architecture.md](architecture.md#threats).
 ## Deviations
 
 - **No OpenAPI document.** The interface for programs is an HTML form. The payload of the webhook is described in the README.
-- **No idempotency key.** A form without scripts has none. The same content for the same form within ten minutes counts as one entry.
+- **No idempotency key.** A form without scripts has none. The same content again from the same visitor counts as one entry for ten seconds, when his mail address or a file is in it. A page with a script can send one, `_once`.
 - **No manual page and no metrics endpoint.** The help of each command is complete. One small server for one owner: the pages show what waits, what failed and what was refused.
 - **Plain JavaScript in one file and HTML from the server**, no second stack. The script only shows times in the zone of the reader, copies text and ticks boxes, and every page works without it.
 - **No rollback without a schema change.** The copy that is made before a migration is the way back, because one process owns the file and two versions never run side by side.

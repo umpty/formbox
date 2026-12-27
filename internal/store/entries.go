@@ -31,8 +31,10 @@ type Line struct {
 	Title      string
 	Excerpt    string
 	Files      int
-	Waiting    int
-	Failed     int
+	// Copies is how often it was sent, when somebody clicked twice.
+	Copies  int
+	Waiting int
+	Failed  int
 }
 
 // Entry is everything about an entry.
@@ -43,7 +45,6 @@ type Entry struct {
 	Clues      []spam.Clue
 	Address    string
 	Site       string
-	Copies     int
 	Attached   []Attached
 	Deliveries []Delivery
 	// Remains is how long it is kept from now on. Zero means until somebody deletes it.
@@ -99,7 +100,7 @@ func (f *Filter) where() (conditions string, arguments []any) {
 	return conditions, arguments
 }
 
-const lineColumns = `e.id, e.uid, e.form_id, f.name, e.received_at, e.state, e.title, e.excerpt, e.files,
+const lineColumns = `e.id, e.uid, e.form_id, f.name, e.received_at, e.state, e.title, e.excerpt, e.files, e.copies,
 	(SELECT count(*) FROM deliveries d WHERE d.entry_id = e.id AND d.state = 'waiting' AND d.attempts > 0),
 	(SELECT count(*) FROM deliveries d WHERE d.entry_id = e.id AND d.state = 'failed')`
 
@@ -110,7 +111,7 @@ func scanLine(scan scanner, more ...any) (Line, error) {
 	)
 
 	err := scan(append([]any{
-		&line.ID, &line.UID, &line.FormID, &line.FormName, &received, &line.State, &line.Title, &line.Excerpt, &line.Files, &line.Waiting, &line.Failed,
+		&line.ID, &line.UID, &line.FormID, &line.FormName, &received, &line.State, &line.Title, &line.Excerpt, &line.Files, &line.Copies, &line.Waiting, &line.Failed,
 	}, more...)...)
 	line.ReceivedAt = fromStamp(received)
 
@@ -155,9 +156,9 @@ func (s *Store) Entry(ctx context.Context, uid string) (Entry, error) {
 		err           error
 	)
 
-	entry.Line, err = scanLine(s.read.QueryRowContext(ctx, "SELECT "+lineColumns+`, e.fields, e.clues, e.address, e.site, e.copies, e.tick, f.keep_days
+	entry.Line, err = scanLine(s.read.QueryRowContext(ctx, "SELECT "+lineColumns+`, e.fields, e.clues, e.address, e.site, e.tick, f.keep_days
 		FROM entries e JOIN forms f ON f.id = e.form_id WHERE e.uid = ? AND f.deleted = 0`, uid).Scan,
-		&fields, &clues, &entry.Address, &entry.Site, &entry.Copies, &tick, &days)
+		&fields, &clues, &entry.Address, &entry.Site, &tick, &days)
 	if err != nil {
 		return Entry{}, err
 	}

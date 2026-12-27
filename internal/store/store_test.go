@@ -3,7 +3,9 @@ package store_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -184,18 +186,28 @@ func TestKeepsAnEntryAsItCame(t *testing.T) {
 	assert.Equal(t, "form", again, *owner)
 }
 
-func TestTheSameContentIsStoredOnce(t *testing.T) {
+func TestASecondClickIsNoSecondEntry(t *testing.T) {
 	t.Parallel()
 
 	world := open(t)
 	owner, other := world.form(t, nil), world.form(t, nil)
+	click := func(at *store.Form) string {
+		one := arrival(at, "hello")
+		one.Again = 10 * time.Second
 
-	first := world.add(t, owner, "hello")
-	assert.Equal(t, "a second click", world.add(t, owner, "hello"), first)
+		return assert.Must(world.Add(one))(t)
+	}
+
+	first := click(owner)
+	assert.Equal(t, "a second click", click(owner), first)
 	assert.Equal(t, "copies", assert.Must(world.Entry(t.Context(), first))(t).Copies, 2)
-	assert.True(t, "another form", world.add(t, other, "hello") != first)
-	world.wait(11 * time.Minute)
-	assert.True(t, "later it is meant", world.add(t, owner, "hello") != first)
+	assert.True(t, "another form", click(other) != first)
+
+	plain := world.add(t, owner, "hello")
+	assert.True(t, "without a reason it is another one", world.add(t, owner, "hello") != plain)
+	world.wait(11 * time.Second)
+	assert.True(t, "later it is meant", click(owner) != first)
+	assert.Equal(t, "in the list", assert.Must(world.List(t.Context(), &store.Filter{}, 0, 10))(t)[4].Copies, 2)
 }
 
 func TestSendsWhatIsNewAndNotWhatIsSuspected(t *testing.T) {
@@ -506,16 +518,16 @@ func TestDeletesByTheTimeThatPassedAndNotByTheClock(t *testing.T) {
 	month := world.form(t, func(one *store.Form) { one.Recipients = []string{first} })
 	forever := world.form(t, func(one *store.Form) { one.KeepDays = 0 })
 
-	world.add(t, month, "one")
+	uid := world.add(t, month, "one")
 	world.add(t, forever, "two")
 
-	clean := func() (unsent int64) {
+	clean := func() (unsent []store.Lost) {
 		t.Helper()
 		assert.Must(world.KeepTime(t.Context()))(t)
 
 		for more := true; more; {
 			cleaned := assert.Must(world.Clean(t.Context()))(t)
-			unsent, more = unsent+cleaned.Unsent, cleaned.More
+			unsent, more = append(unsent, cleaned.Unsent...), cleaned.More
 		}
 
 		return unsent
@@ -540,13 +552,100 @@ func TestDeletesByTheTimeThatPassedAndNotByTheClock(t *testing.T) {
 	assert.Equal(t, "expiring in a week", assert.Must(world.Expiring(t.Context(), month.ID, 7))(t), int64(1))
 	assert.Equal(t, "expiring never", assert.Must(world.Expiring(t.Context(), month.ID, 0))(t), int64(0))
 	world.wait(3 * day)
-	assert.Equal(t, "it was never sent, and that is said", clean(), int64(1))
+	assert.Equal(t, "it was never sent, and that is said", clean(), []store.Lost{{UID: uid, FormID: month.ID, ReceivedAt: time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)}})
 	assert.Equal(t, "after a month", world.titles(t, &store.Filter{}), "two")
 
 	refused := assert.Must(world.Forms(t.Context()))(t)[0].Refused
 	assert.Equal(t, "counted", []any{refused[0].Reason, refused[0].Count}, []any{"expired", int64(1)})
 	assert.OK(t, world.ForgetRefusals(t.Context(), month.ID))
 	assert.Equal(t, "forgotten", len(assert.Must(world.Forms(t.Context()))(t)[0].Refused), 0)
+}
+
+// A machine without a battery starts with a wrong time each day, and gets the right one a little later.
+func TestAWrongClockAtTheStartAddsNoAge(t *testing.T) {
+	t.Parallel()
+
+	for name, wrong := range map[string]time.Duration{"ahead": 3650 * day, "behind": -3650 * day, "a few days ahead": 3 * day} {
+		for _, running := range []bool{true, false} {
+			world := open(t)
+			owner := world.form(t, func(one *store.Form) { one.KeepDays, one.Recipients = 7, []string{first} })
+
+			for number := range 9 {
+				assert.Must(world.KeepTime(t.Context()))(t)
+				world.set(wrong)
+				world.reopen(t)
+				world.add(t, owner, strconv.Itoa(number))
+				world.wait(time.Minute)
+
+				if !running {
+					world.set(-wrong)
+					world.reopen(t)
+				} else {
+					assert.Must(world.KeepTime(t.Context()))(t)
+					world.set(-wrong)
+				}
+
+				assert.Must(world.KeepTime(t.Context()))(t)
+				assert.Equal(t, name, len(assert.Must(world.Clean(t.Context()))(t).Unsent), 0)
+				world.wait(time.Minute)
+			}
+
+			assert.Equal(t, name+", all are there", len(assert.Must(world.List(t.Context(), &store.Filter{}, 0, 100))(t)), 9)
+			assert.Equal(t, name+", none is older than it is", assert.Must(world.Expiring(t.Context(), owner.ID, 1))(t), 0)
+
+			world.wait(8 * day)
+			assert.Must(world.KeepTime(t.Context()))(t)
+			assert.Must(world.Clean(t.Context()))(t)
+			assert.Equal(t, name+", and they go in time", world.titles(t, &store.Filter{}), "")
+		}
+	}
+}
+
+// Whatever the clock does: once it is right again, nothing is older than it really is.
+func TestNothingGrowsOlderThanItIs(t *testing.T) {
+	t.Parallel()
+
+	for seed := range uint64(60) {
+		chance := rand.New(rand.NewPCG(seed, 1)) //nolint:gosec // it only has to be the same each time
+		world := open(t)
+		owner := world.form(t, func(one *store.Form) { one.KeepDays = 0 })
+		world.add(t, owner, "first")
+
+		var (
+			wrong, lived time.Duration
+			ages         = []time.Duration{0}
+		)
+
+		for number := range 25 {
+			part := time.Duration(chance.IntN(48)+1) * time.Hour
+
+			switch chance.IntN(4) {
+			case 0:
+				next := time.Duration(chance.IntN(200)-100) * day
+				world.set(next - wrong)
+				wrong = next
+			case 1:
+				world.wait(part)
+				lived += part
+				world.reopen(t)
+			case 2:
+				world.wait(part)
+				lived += part
+				assert.Must(world.KeepTime(t.Context()))(t)
+			default:
+				world.add(t, owner, strconv.Itoa(number))
+				ages = append(ages, lived)
+			}
+		}
+
+		world.set(-wrong)
+		assert.Must(world.KeepTime(t.Context()))(t)
+
+		for index, born := range ages {
+			age := assert.Must(world.Text(t.Context(), fmt.Sprintf("SELECT (SELECT tick FROM clock) - tick FROM entries WHERE id = %d", index+1)))(t)
+			assert.True(t, fmt.Sprintf("seed %d, entry %d: %v is not more than %v", seed, index+1, age, lived-born), time.Duration(assert.Must(strconv.ParseInt(age, 10, 64))(t))*time.Millisecond <= lived-born+time.Minute)
+		}
+	}
 }
 
 func TestAttemptsComeBackWithTheClock(t *testing.T) {
@@ -568,47 +667,164 @@ func TestAttemptsComeBackWithTheClock(t *testing.T) {
 	assert.Equal(t, "due", len(world.due(t)), 1)
 }
 
-func TestAFloodOfOneFormLeavesRoomForOthers(t *testing.T) {
+// fill stores entries of a form until there is no more room, and tells how many.
+func (w *world) fill(t *testing.T, owner *store.Form, change func(*store.Arrival)) int {
+	t.Helper()
+
+	for number := range 10000 {
+		one := arrival(owner, strconv.Itoa(number))
+		if change != nil {
+			change(one)
+		}
+
+		if _, err := w.Add(one); err != nil {
+			assert.True(t, err.Error(), errors.Is(err, store.ErrPart) || errors.Is(err, store.ErrFull))
+
+			return number
+		}
+	}
+
+	t.Fatal("it never gets full")
+
+	return 0
+}
+
+func (w *world) limited(t *testing.T, storage int64) {
+	t.Helper()
+	assert.OK(t, w.Close())
+
+	w.options.MaxStorage = storage
+	w.Store = assert.Must(store.Open(t.Context(), w.options))(t)
+}
+
+func text(one *store.Arrival) {
+	one.Fields[1].Value = strings.Repeat("x", 200<<10)
+}
+
+func large(one *store.Arrival) {
+	one.Files = []form.File{{Name: "a", Content: make([]byte, 800<<10)}}
+}
+
+// Whatever comes in at one or two forms: every other form still takes its part.
+func TestEveryFormHasRoomThatOthersCannotTake(t *testing.T) {
 	t.Parallel()
 
 	world := open(t)
-	assert.OK(t, world.Close())
+	world.limited(t, 64<<20)
 
-	world.options.MaxStorage = 4 << 20
-	world.Store = assert.Must(store.Open(t.Context(), world.options))(t)
-	flooded, other := world.form(t, nil), world.form(t, nil)
+	forms := []*store.Form{world.form(t, nil), world.form(t, nil), world.form(t, nil), world.form(t, nil)}
 
-	fill := func(owner *store.Form, add func(*store.Arrival)) (count int, last error) {
-		for number := range 1000 {
-			one := arrival(owner, fmt.Sprint(number, strings.Repeat("x", 10<<10)))
-			if add != nil {
-				add(one)
-			}
+	suspected := world.fill(t, forms[0], func(one *store.Arrival) {
+		large(one)
 
-			if _, last = world.Add(one); last != nil {
-				return number, last //nolint:wrapcheck // the test looks into it
-			}
-		}
+		one.Suspected = true
+	})
+	assert.True(t, fmt.Sprintf("suspected ones get an eighth: %d", suspected), suspected > 7 && suspected < 11)
 
-		return 1000, nil
+	files := world.fill(t, forms[0], large)
+	assert.True(t, fmt.Sprintf("files: %d", files), files > 20 && files < 30)
+
+	texts := world.fill(t, forms[0], text)
+	assert.True(t, fmt.Sprintf("a text still fits when files do not: %d", texts), texts > 4)
+
+	world.fill(t, forms[1], large)
+	assert.True(t, "also at a form that filled what the first one left", world.fill(t, forms[1], text) > 4)
+
+	for _, one := range forms[2:] {
+		assert.True(t, "a form that did nothing", world.fill(t, one, text) >= 9)
 	}
 
-	suspected, err := fill(flooded, func(one *store.Arrival) { one.Suspected = true })
-	assert.Is(t, "suspected", err, store.ErrPart)
+	assert.True(t, "what is there is not more than it may be", assert.Must(world.Usage(t.Context()))(t).Used < 66<<20)
 
-	clean, err := fill(flooded, nil)
-	assert.Is(t, "clean", err, store.ErrPart)
-	assert.True(t, "suspected ones get less", suspected > 0 && clean > 2*suspected)
-
-	others, err := fill(other, nil)
-	assert.True(t, "another form still has room", others > clean/2)
-	assert.True(t, "until all is full", err != nil)
-
-	_, err = world.Delete(context.WithoutCancel(t.Context()), &store.Filter{FormID: flooded.ID}, 1<<40)
+	_, err := world.Delete(context.WithoutCancel(t.Context()), &store.Filter{FormID: forms[0].ID}, 1<<40)
 	assert.OK(t, err)
 
 	noted := assert.Must(world.Text(t.Context(), "SELECT coalesce(sum(size), 0) FROM holdings WHERE form_id = 1"))(t)
 	assert.Equal(t, "nothing is held any more", noted, "0")
+}
+
+func TestWarnsWhenTheLargestFilesDoNotFit(t *testing.T) {
+	t.Parallel()
+
+	world := open(t)
+	world.options.Largest = 20 << 20
+	world.limited(t, 64<<20)
+
+	owner := world.form(t, func(one *store.Form) { one.Uploads = true })
+	world.form(t, nil)
+
+	for range 9 {
+		one := arrival(owner, "x")
+		large(one)
+		assert.Must(world.Add(one))(t)
+	}
+
+	assert.Equal(t, "the form that takes files", assert.Must(world.Usage(t.Context()))(t).Forms, []store.FormLevel{{ID: owner.ID, Name: called, Level: store.Tight}})
+}
+
+func TestWarnsBeforeTheStorageIsFull(t *testing.T) {
+	t.Parallel()
+
+	world := open(t)
+	world.limited(t, 64<<20)
+
+	owner := world.form(t, func(one *store.Form) { one.Recipients = []string{first} })
+	world.form(t, func(one *store.Form) { one.Name, one.Recipients = "Other", []string{first} })
+
+	usage := func() *store.Usage {
+		t.Helper()
+
+		found := assert.Must(world.Usage(t.Context()))(t)
+
+		return &found
+	}
+	warnings := func() []store.Level {
+		t.Helper()
+		assert.OK(t, world.Summarize(t.Context()))
+
+		found := []store.Level{}
+
+		for due := world.due(t); len(due) > 0; due = world.due(t) {
+			for _, one := range due {
+				if one.Summary != nil && one.Summary.Storage > store.Roomy {
+					found = append(found, one.Summary.Storage)
+				}
+
+				assert.OK(t, world.Settle(t.Context(), one.ID, store.Result{}))
+			}
+		}
+
+		return found
+	}
+
+	now := usage()
+	assert.Equal(t, "at the start", now.Worst(), store.Roomy)
+	assert.Equal(t, "no mail", warnings(), []store.Level{})
+
+	for usage().Worst() == store.Roomy {
+		one := arrival(owner, "x")
+		large(one)
+		assert.Must(world.Add(one))(t)
+	}
+
+	now = usage()
+	assert.Equal(t, "the part of the form", now.Forms, []store.FormLevel{{ID: owner.ID, Name: called, Level: store.Tight}})
+	assert.True(t, "in time", now.Used < 28<<20 && now.Level == store.Roomy)
+	assert.Equal(t, "a mail", warnings(), []store.Level{store.Tight})
+	assert.Equal(t, "once", warnings(), []store.Level{})
+
+	world.fill(t, owner, text)
+	assert.Equal(t, "full", usage().Forms[0].Level, store.Full)
+	assert.Equal(t, "it got worse", warnings(), []store.Level{store.Full})
+	world.wait(23 * time.Hour)
+	assert.Equal(t, "not again", warnings(), []store.Level{})
+	world.wait(2 * time.Hour)
+	assert.Equal(t, "after a day", warnings(), []store.Level{store.Full})
+
+	world.limited(t, usage().Used+2<<20)
+	assert.Equal(t, "the whole storage", usage().Level, store.Tight)
+	world.wait(25 * time.Hour)
+	assert.Equal(t, "one mail for all forms of somebody, and one for the form that is full", len(warnings()), 1)
 }
 
 func TestHoldingsAreWhatIsThere(t *testing.T) {
@@ -813,7 +1029,7 @@ func TestRefusesWhenItIsClosedOrFull(t *testing.T) {
 
 	_, err = world.Add(arrival(owner, "one"))
 	assert.Is(t, "full", err, store.ErrFull)
-	assert.True(t, "it says so", assert.Must(world.Usage(t.Context()))(t).Full)
+	assert.True(t, "it says so", assert.Must(world.Usage(t.Context()))(t).Level == store.Full)
 
 	owner.ID = 99
 	world.options.MinFree = 0

@@ -551,6 +551,44 @@ func TestABurstOfUploadsGetsAnswers(t *testing.T) {
 	running.stop(t)
 }
 
+// Somebody sends the largest entries that fit, to every form that takes files.
+func TestTheStorageIsNotForOneVisitor(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name      string
+		addresses int
+	}{{"one address", 1}, {"twenty addresses", 20}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			coverage.Lock()
+			defer coverage.Unlock()
+
+			running := serve(t, t.TempDir(), "--max-storage", "100M")
+			owner := settle(t, running, uploads, "yes")
+			paths := []string{owner.path, newForm(t, running, owner, uploads, "yes"), newForm(t, running, owner)}
+
+			for number := range 40 {
+				kind, body := upload(t, strconv.Itoa(number), 9<<20)
+				from := fmt.Sprintf("198.51.100.%d", number%test.addresses)
+				running.ask(t, request{from, paths[number%2], kind, bytes.NewReader(body), len(body)})
+			}
+
+			statuses := make([]int, 0, many)
+			for number := range many {
+				statuses = append(statuses, running.entry(t, guest(number), paths[number%3], fmt.Sprintf("honest %d", number)))
+			}
+
+			expected(t, test.name+" with large files, entries of others", statuses, http.StatusSeeOther)
+
+			page, ready := get(t, owner.client, running.address+"/").body, get(t, owner.client, running.address+"/readyz").body
+			t.Logf("%s, a warning on the page: %t, and for monitoring: %t of the time", test.name, strings.Contains(strings.ToLower(page), "storage"), strings.Contains(ready, "storage"))
+			running.stop(t)
+		})
+	}
+}
+
 // Whoever knows the address of one form sends bodies that never end, from many addresses.
 func TestSlowBodiesDoNotStopOtherVisitors(t *testing.T) {
 	t.Parallel()

@@ -20,14 +20,6 @@ const (
 	// rowBytes is what an entry takes in the file besides its content, with its rows in all indexes.
 	rowBytes = 4 << 10
 
-	// Nobody knows who fills in a form. So one form gets a half of the storage, and what is suspected an eighth of it.
-	// All that is suspected gets a quarter.
-	formShare      = 2
-	suspectedShare = 8
-	suspicionShare = 4
-
-	// sameTime is how long the same content counts as sent by accident, by a second click or a reload.
-	sameTime = 10 * time.Minute
 	// singly is how many entries of a form are mailed one by one in an hour. The others come in a summary.
 	singly   = 30
 	mailSpan = time.Hour
@@ -52,8 +44,10 @@ type Arrival struct {
 	Suspected  bool
 	Address    string
 	Site       string
-	// Digest is the same for entries with the same content.
+	// Digest is the same when somebody sends the same again by accident, within the time that Again says. Without a time
+	// every entry stands for itself.
 	Digest []byte
+	Again  time.Duration
 }
 
 type arrival struct {
@@ -189,8 +183,13 @@ func (s *Store) storeBatch(batch []*arrival) {
 // insert stores a batch in one transaction. What is refused by itself does not hold up the others.
 func (s *Store) insert(ctx context.Context, batch []*arrival, results []stored) error {
 	return s.transaction(ctx, func(transaction *sql.Tx) error {
+		held, err := s.held(ctx, transaction.QueryContext)
+		if err != nil {
+			return err
+		}
+
 		for index, one := range batch {
-			uid, err := s.insertOne(ctx, transaction, one)
+			uid, err := s.insertOne(ctx, transaction, one, held)
 
 			switch {
 			case errors.Is(err, ErrPart), errors.Is(err, errNoRoom), errors.Is(err, ErrNotFound):
@@ -216,48 +215,24 @@ func (a *arrival) room() int64 {
 	return int64(total)
 }
 
-// admit takes the room for an entry, or says why there is none. What is refused takes nothing.
-func (s *Store) admit(ctx context.Context, transaction *sql.Tx, one *arrival) error {
-	var own, suspected, all int64
-
-	row := transaction.QueryRowContext(ctx, `SELECT coalesce(sum(size) FILTER (WHERE form_id = ?1), 0),
-		coalesce(sum(size) FILTER (WHERE form_id = ?1 AND state = 'suspected'), 0),
-		coalesce(sum(size) FILTER (WHERE state = 'suspected'), 0) FROM holdings`, one.Form.ID)
-	if err := row.Scan(&own, &suspected, &all); err != nil {
-		return wrap("count holdings", err)
-	}
-
-	size, total := one.room(), s.space.total
-
-	switch {
-	case size > s.space.left:
-		return errNoRoom
-	case own+size > total/formShare,
-		one.Suspected && (suspected+size > total/suspectedShare || all+size > total/suspicionShare):
-		return ErrPart
-	}
-
-	s.space.left -= size
-
-	return nil
-}
-
-func (s *Store) insertOne(ctx context.Context, transaction *sql.Tx, one *arrival) (string, error) {
-	var earlier string
-
+func (s *Store) insertOne(ctx context.Context, transaction *sql.Tx, one *arrival, held *held) (string, error) {
 	tick := s.tick()
 
-	err := transaction.QueryRowContext(ctx, `UPDATE entries SET copies = copies + 1 WHERE id = (SELECT max(id) FROM entries
-		WHERE form_id = ? AND digest = ? AND tick > ?) RETURNING uid`, one.Form.ID, one.Digest, (tick - sameTime).Milliseconds()).Scan(&earlier)
-	if err == nil {
-		return earlier, nil
+	if one.Again > 0 {
+		var earlier string
+
+		err := transaction.QueryRowContext(ctx, `UPDATE entries SET copies = copies + 1 WHERE id = (SELECT max(id) FROM entries
+			WHERE form_id = ? AND digest = ? AND tick > ?) RETURNING uid`, one.Form.ID, one.Digest, (tick - one.Again).Milliseconds()).Scan(&earlier)
+		if err == nil {
+			return earlier, nil
+		}
+
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", wrap("store entry", err)
+		}
 	}
 
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", wrap("store entry", err)
-	}
-
-	if err := s.admit(ctx, transaction, one); err != nil {
+	if err := held.admit(one, &s.space); err != nil {
 		return "", err
 	}
 
@@ -272,7 +247,7 @@ func (s *Store) insertOne(ctx context.Context, transaction *sql.Tx, one *arrival
 		(uid, form_id, received_at, tick, state, title, excerpt, fields, folded, clues, address, site, digest, files, room)
 		SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15 FROM forms WHERE id = ?2 AND deleted = 0 RETURNING id`,
 		one.uid, one.Form.ID, stamp(one.ReceivedAt), tick.Milliseconds(), state, one.Title, one.Excerpt, one.fields, one.folded, one.clues,
-		one.Address, one.Site, one.Digest, len(one.Files), one.room())
+		one.Address, one.Site, notNil(one.Digest), len(one.Files), one.room())
 	if err := row.Scan(&id); err != nil {
 		return "", wrap("store entry", err)
 	}

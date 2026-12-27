@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ const (
 )
 
 const (
+	agent        = "User-Agent"
 	languages    = "Accept-Language"
 	acceptHeader = "Accept"
 	kindHeader   = "Content-Type"
@@ -150,7 +152,7 @@ func (w *world) call(t *testing.T, method, path string, headers map[string]strin
 	request := assert.Must(http.NewRequestWithContext(t.Context(), method, w.URL+path, strings.NewReader(body)))(t)
 
 	for name, value := range map[string]string{
-		kindHeader: pairs, originHeader: site, "User-Agent": firefox, languages: "en-US,en;q=0.5", acceptHeader: "text/html,*/*;q=0.8",
+		kindHeader: pairs, originHeader: site, agent: firefox, languages: "en-US,en;q=0.5", acceptHeader: "text/html,*/*;q=0.8",
 		cameFor: "198.51.100.7",
 	} {
 		request.Header.Set(name, value)
@@ -303,7 +305,7 @@ func TestSuspectsAndSaysWhy(t *testing.T) {
 		{"a referrer only", owner, map[string]string{originHeader: "null", "Referer": "https://evil.example/x"}, nil, []string{spam.Elsewhere}},
 		{"any site", anywhere, map[string]string{originHeader: evil}, nil, nil},
 		{"a word of the owner", owner, nil, []string{"m", "KREDIT jetzt"}, []string{spam.Word}},
-		{"no browser", owner, map[string]string{originHeader: "", "User-Agent": "curl/8", languages: ""}, nil, []string{spam.NoOrigin, spam.NoSpeech, spam.Program}},
+		{"no browser", owner, map[string]string{originHeader: "", agent: "curl/8", languages: ""}, nil, []string{spam.NoOrigin, spam.NoSpeech, spam.Program}},
 		{"a browser that hides the site", owner, map[string]string{originHeader: "null"}, nil, []string{spam.NoOrigin}},
 		{"the page that gives entries back", owner, map[string]string{originHeader: public}, nil, nil},
 	} {
@@ -649,6 +651,77 @@ func TestAProxyThatHidesVisitorsDoesNotLockThemOut(t *testing.T) {
 	assert.True(t, "it is noticed", world.post.Blind())
 	world.send(t, owner, nil, "n", "with")
 	assert.Equal(t, "address", world.latest(t).Address, "198.51.100.7")
+}
+
+func (w *world) count(t *testing.T) int {
+	t.Helper()
+
+	return len(assert.Must(w.store.List(t.Context(), &store.Filter{}, 0, 1000))(t))
+}
+
+// Two people who answer the same are two entries, also when they sit next to each other.
+func TestTheSameAnswerIsNotTheSameEntry(t *testing.T) {
+	t.Parallel()
+
+	const answers = "coming=yes&day=2026-12-27&agree=I+have+read+the+rules+of+the+house+and+will+follow+them+as+long+as+I+am+there&to=info%40example.org"
+
+	world := start(t, 1000)
+	owner := world.form(t, nil)
+	send := func(body string, headers map[string]string) {
+		t.Helper()
+		assert.Equal(t, "status", world.call(t, http.MethodPost, post.Prefix+owner.Key, headers, body).status, http.StatusSeeOther)
+	}
+
+	for range 3 {
+		send(answers, nil)
+	}
+
+	assert.Equal(t, "a poll", world.count(t), 3)
+
+	const written = "message=Hello&email=ann%40example.org"
+
+	send(written, nil)
+	send(written, with(nil, 1))
+	send(written, map[string]string{agent: firefox + " x"})
+	send(written, map[string]string{cameFor: ""})
+	send(written, map[string]string{cameFor: ""})
+	assert.Equal(t, "other visitors, and those who nobody can tell apart", world.count(t), 8)
+	send(written+"&_website=x", nil)
+	assert.Equal(t, "a program that sends the same", world.latest(t).State, store.Suspected)
+	assert.Equal(t, "is another entry", world.count(t), 9)
+}
+
+func TestASecondClickIsOneEntry(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, 1000)
+	owner := world.form(t, nil)
+
+	for range 2 {
+		world.send(t, owner, nil, "message", "Hello", "email", "ann@example.org")
+	}
+
+	assert.Equal(t, "with a mail address", []int{world.count(t), world.latest(t).Copies}, []int{1, 2})
+
+	for range 2 {
+		world.send(t, owner, nil, "coming", "yes", "_once", "k3v9")
+	}
+
+	assert.Equal(t, "with a value of its own", []int{world.count(t), world.latest(t).Copies}, []int{2, 2})
+	assert.Equal(t, "which the owner does not see", len(world.latest(t).Fields), 1)
+	world.send(t, owner, nil, "coming", "no", "_once", "k3v9")
+	world.send(t, owner, nil, "coming", "yes", "_once", "k3v8")
+	assert.Equal(t, "something else in it, or another page", world.count(t), 4)
+
+	world.mutex.Lock()
+	world.fail = store.ErrFull
+	world.mutex.Unlock()
+
+	once := regexp.MustCompile(`name="_once" value="([^"]+)"`)
+	given := once.FindStringSubmatch(world.send(t, owner, nil, "coming", "yes").body)
+	other := once.FindStringSubmatch(world.send(t, owner, nil, "coming", "yes").body)
+	assert.True(t, "what goes back has a value of its own", len(given) == 2 && len(other) == 2 && given[1] != other[1])
+	assert.Equal(t, "and keeps one", once.FindStringSubmatch(world.send(t, owner, nil, "coming", "yes", "_once", "k3v7").body)[1], "k3v7")
 }
 
 func TestKnowsEveryLanguage(t *testing.T) {

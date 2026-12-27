@@ -25,8 +25,15 @@
       </div>
     </header>
     <main id="content"{{if not .Section}} class="narrow"{{end}}>
-      {{- if .Full}}
+      {{- with .Usage}}
+      {{- if eq .Level 2}}
       <p class="notice error" role="alert">Storage full, entries are refused</p>
+      {{- else if eq .Level 1}}
+      <p class="notice" role="alert">Storage almost full</p>
+      {{- end}}
+      {{- range .Forms}}
+      <p class="notice{{if eq .Level 2}} error{{end}}" role="alert"><a href="/?form={{.ID}}&amp;state=all">{{plain .Name}}</a>: {{if eq .Level 2}}part of the storage full, entries are refused{{else}}part of the storage almost full{{end}}</p>
+      {{- end}}
       {{- end}}
       {{- range .Trouble}}
       <form class="notice error trouble" method="post" action="/retry">

@@ -3,17 +3,26 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"math"
+	"time"
 )
 
 const expired = "expired"
 
 // Cleaned is what one step of cleaning did.
 type Cleaned struct {
-	// Unsent counts entries that were deleted by age before they were sent anywhere or marked as done.
-	Unsent int64
+	// Unsent are entries that were deleted by age before they were sent anywhere or marked as done.
+	Unsent []Lost
 	// More is set when there is more to do.
 	More bool
+}
+
+// Lost names an entry that nobody has seen, as far as is known.
+type Lost struct {
+	UID        string
+	FormID     int64
+	ReceivedAt time.Time
 }
 
 // Clean removes a part of what is older than its form allows and of what belongs to deleted forms.
@@ -53,27 +62,19 @@ func (s *Store) cleanable(ctx context.Context) ([]int64, error) {
 	return portion(rows)
 }
 
-// remove deletes what is too old. What nobody has seen, as far as is known, is counted, so that it does not vanish without a word.
-func (s *Store) remove(ctx context.Context, ids []int64) (unsent int64, err error) {
-	now := stamp(s.options.Now())
-
+// remove deletes what is too old. What nobody has seen, as far as is known, is counted and named, so that it does not
+// vanish without a word.
+func (s *Store) remove(ctx context.Context, ids []int64) (unsent []Lost, err error) {
 	err = s.transaction(ctx, func(transaction *sql.Tx) error {
 		for _, id := range ids {
-			result, failure := transaction.ExecContext(ctx, `INSERT INTO refusals (form_id, reason, count, last_at)
-				SELECT e.form_id, ?1, 1, ?2 FROM entries e JOIN forms f ON f.id = e.form_id AND f.deleted = 0
-				WHERE e.id = ?3 AND (EXISTS (SELECT 1 FROM deliveries WHERE entry_id = e.id AND state <> 'sent')
-					OR e.state = 'new' AND NOT EXISTS (SELECT 1 FROM deliveries WHERE entry_id = e.id AND state = 'sent'))
-				ON CONFLICT DO UPDATE SET count = count + 1, last_at = excluded.last_at`, expired, now, id)
+			one, failure := s.unseen(ctx, transaction, id)
 			if failure != nil {
-				return wrap("clean", failure)
+				return failure
 			}
 
-			counted, failure := result.RowsAffected()
-			if failure != nil {
-				return wrap("clean", failure)
+			if one != nil {
+				unsent = append(unsent, *one)
 			}
-
-			unsent += counted
 
 			if failure := deleteEntry(ctx, transaction, id); failure != nil {
 				return failure
@@ -84,6 +85,34 @@ func (s *Store) remove(ctx context.Context, ids []int64) (unsent int64, err erro
 	})
 
 	return unsent, err
+}
+
+// unseen counts an entry when it was neither sent nor marked as done, and returns its name.
+func (s *Store) unseen(ctx context.Context, transaction *sql.Tx, id int64) (*Lost, error) {
+	var (
+		one      Lost
+		received int64
+	)
+
+	row := transaction.QueryRowContext(ctx, `SELECT e.uid, e.form_id, e.received_at FROM entries e JOIN forms f ON f.id = e.form_id AND f.deleted = 0
+		WHERE e.id = ? AND (EXISTS (SELECT 1 FROM deliveries WHERE entry_id = e.id AND state <> 'sent')
+			OR e.state = 'new' AND NOT EXISTS (SELECT 1 FROM deliveries WHERE entry_id = e.id AND state = 'sent'))`, id)
+
+	err := row.Scan(&one.UID, &one.FormID, &received)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil //nolint:nilnil // most entries were seen
+	}
+
+	if err != nil {
+		return nil, wrap("clean", err)
+	}
+
+	one.ReceivedAt = fromStamp(received)
+
+	_, err = transaction.ExecContext(ctx, `INSERT INTO refusals (form_id, reason, count, last_at) VALUES (?, ?, 1, ?)
+		ON CONFLICT DO UPDATE SET count = count + 1, last_at = excluded.last_at`, one.FormID, expired, stamp(s.options.Now()))
+
+	return &one, wrap("clean", err)
 }
 
 func (s *Store) tidy(ctx context.Context) (bool, error) {

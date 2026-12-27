@@ -2,7 +2,7 @@
 set -eu
 
 commit=${1:?usage: strangers.sh <commit> [test]}
-attacks=${2:-LockTheOwnerOut|FewAddresses|Uploads|Storage}
+attacks=${2:-LockTheOwnerOut|FewAddresses|Uploads|TheStorage}
 tests=$(cd "$(dirname "$0")/.." && pwd)/cmd/formbox/strangers_test.go
 
 docker run --rm --cpus 2 --memory 2g --ulimit nofile=60000 --env COMMIT="$commit" --env ATTACKS="$attacks" \

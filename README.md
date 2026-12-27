@@ -122,12 +122,13 @@ After sending, the visitor goes to the page that you set for the form, or to a p
 
 When an entry cannot be stored, because it is too large, the disk is full or too much comes in at once, the visitor gets a page with what he wrote and a button to send it again. Files have to be chosen again.
 
-Two fields change the answer. They are not stored:
+These fields are for formbox and not stored:
 
 | Field | |
 |---|---|
 | `_next` | Where to go after sending, for this page only. An address on one of the sites of the form, or a path such as `/thanks` |
 | `_lang` | The language of the answer, such as `nl` |
+| `_once` | A value that is new each time the page opens. A second click with the same one is no second entry |
 
 An address elsewhere in `_next` is ignored, so that nobody can use your server to send people somewhere.
 
@@ -156,6 +157,7 @@ A webhook gets a `POST` with this JSON, and is tried as often as a mail. Any sta
   "form": "5ml6r2hrkyule4yffx72d554nf",
   "form_name": "Contact",
   "received_at": "2026-12-26T21:20:31.088Z",
+  "times": 1,
   "url": "https://forms.example.com/entries/pak27k3qf4syuyln26ybskcsvz",
   "fields": [{ "name": "name", "value": "Ann" }],
   "files": [{ "field": "cv", "name": "cv.pdf", "type": "application/pdf", "size": 51200, "url": "https://forms.example.com/entries/pak27k3qf4syuyln26ybskcsvz/files/1" }]
@@ -174,14 +176,19 @@ On public collections of messages the filter found between 45 and 73 percent of 
 
 ### What is kept
 
-- Entries stay as long as you set for the form, 90 days unless you change it. The age is measured by the time that passes and not by the clock, so a clock that is set wrong deletes nothing. While the server is switched off, at most one day counts.
+- Entries stay as long as you set for the form, 90 days unless you change it. The age is measured by the time that passes and not by the clock, so a clock that is set wrong deletes nothing. While the server is switched off, at most one day counts, and that is taken back when the clock turns out to have been wrong.
+- An entry that reaches its age before it was sent or marked as done is counted on the page of its form and named in the log.
 - When you delete an entry, or its time is over, its text is overwritten in the database and gone from its journal. Backups and mail that was sent still have it, and so may the disk below, as with any file.
 - The network address of a visitor is not stored, not even in the log, unless you tick it for a form. To limit how much one visitor sends, it is held in memory for a while. The networks that you sign in from are stored for 90 days, so that nobody who guesses passwords keeps you out.
-- The same content twice within ten minutes, by a second click, is one entry that says so.
+- A second click is one entry that says how often it was sent, in the list, in both exports and in a webhook. It counts as one when the same visitor sends exactly the same within ten seconds, with his mail address or a file in it, or within an hour with the same value in `_once`. Everything else is an entry of its own, so two people who give the same answer in a poll are two.
 - A form takes files when you tick it. The whole entry with its files is in the database, so one backup has everything.
 - What was refused is counted on the page of the form, with the reason. [The table of shares](docs/architecture.md#shares) has every limit.
 
 `Export as CSV` and `Export as JSON` are below a list that shows one form. In the CSV a quote is in front of every value that a spreadsheet would take for a formula, also in front of a telephone number such as `+31 20 1234567`. The first 200 names of fields have a column each, and the rest share one. The JSON has the values as they are, one entry per line, like a webhook.
+
+### When the storage fills up
+
+One form takes half of the storage at most, and a quarter of it is reserved in equal parts for all forms, so that nobody who floods one form stops the others. What has files stops a little before what has none. One visitor can store ten of the largest entries in a day. You are told when a fifth is left, or when the largest files no longer fit.
 
 ## Configuration
 
@@ -235,7 +242,7 @@ docker compose start
 
 `formbox help <command>` describes every option and the exit codes. `formbox completion <shell>` prints a completion script.
 
-`/healthz` says that the server runs, `/readyz` that it can store entries.
+`/healthz` says that the server runs, `/readyz` that it can store entries. When the storage, or the part of it for one form, is nearly full, `/readyz` still answers 200 and says so after `ok`. So does every page, and once a day a mail.
 
 ## Development
 
