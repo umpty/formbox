@@ -3,6 +3,7 @@ package post
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"html/template"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,7 +40,7 @@ const (
 	sentPath   = "/sent"
 	flushTime  = 5 * time.Second
 	restTime   = time.Second
-	retryAfter = "60"
+	retryAfter = time.Minute
 	mostFields = 200
 	mostFiles  = 20
 	// TextBytes is the largest text of one entry, with the names of the fields.
@@ -103,6 +105,8 @@ type Limits struct {
 	Rate int
 	// Storage is the largest size of the data, or zero.
 	Storage int64
+	// Visitor is how many bytes one visitor can store in a day. Zero means no limit, and Usual that it depends on the others.
+	Visitor int64
 	// Share divides the memory and the places among the forms.
 	Share share.Limits
 }
@@ -110,8 +114,19 @@ type Limits struct {
 // Body is the largest size of an entry on its way.
 func (l *Limits) Body() int64 { return TextBytes*encoded + l.Upload }
 
-// budget is how much one visitor can store in a day.
+// Usual lets the size of the storage and of the largest entry say how much one visitor can store.
+const Usual = -1
+
+// budget is how much one visitor can store in a day. The largest entry always fits once.
 func (l *Limits) budget() int64 {
+	if l.Visitor == 0 {
+		return math.MaxInt64
+	}
+
+	if l.Visitor > 0 {
+		return max(l.Visitor, l.Body())
+	}
+
 	budget := largestEntries * l.Body()
 	if l.Storage > 0 {
 		budget = min(budget, l.Storage/budgetShare)
@@ -184,6 +199,9 @@ func New(storage Store, options *Options) (*Post, error) {
 	}, nil
 }
 
+// Deleted gives the room of entries back to those who sent them.
+func (p *Post) Deleted(uids []string) { p.shares.deleted(uids) }
+
 // Blind tells whether entries came through a proxy that does not say from whom.
 func (p *Post) Blind() bool { return p.blind.Load() }
 
@@ -240,6 +258,8 @@ type visit struct {
 	said    string
 	once    string
 	trapped bool
+	// wait is how long it takes until the same entry fits, when that is known.
+	wait time.Duration
 	// place is what the body takes while it is on its way.
 	place *share.Body
 }
@@ -473,16 +493,21 @@ func (p *Post) keep(visit *visit) {
 		clues = append(clues, spam.Certain(spam.Flood))
 	}
 
-	back, taken := p.shares.store(&visit.visitor, weight(visit.filled))
+	size := weight(visit.filled)
+
+	wait, taken := p.shares.store(&visit.visitor, size)
 	if !taken {
+		visit.wait = wait
 		p.refuse(visit, Greedy)
 
 		return
 	}
 
-	_, err := p.store.Add(p.arrival(visit, clues))
+	uid, err := p.store.Add(p.arrival(visit, clues))
 	if err != nil {
-		back()
+		p.shares.back(&visit.visitor, size)
+	} else {
+		p.shares.keep(uid, &visit.visitor, size)
 	}
 
 	switch {
@@ -611,7 +636,7 @@ func (p *Post) refuse(visit *visit, reason string) {
 	case TooFast, Alone, TooMany:
 		status, say = http.StatusTooManyRequests, sayBusy
 	case Greedy:
-		status = http.StatusTooManyRequests
+		status, say = http.StatusTooManyRequests, sayWait(visit.wait)
 	case Incomplete:
 		status = http.StatusBadRequest
 	case Damaged:
@@ -622,7 +647,8 @@ func (p *Post) refuse(visit *visit, reason string) {
 	}
 
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
-		visit.writer.Header().Set("Retry-After", retryAfter)
+		wait := cmp.Or(visit.wait, retryAfter)
+		visit.writer.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 	}
 
 	p.answer(visit, status, say)

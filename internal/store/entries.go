@@ -249,11 +249,12 @@ func (s *Store) Move(ctx context.Context, filter *Filter, latest int64, state st
 		}
 
 		return nil
-	})
+	}, func() {})
 }
 
 // each does something with every entry that a filter finds up to a number and that is not in a state yet, some at a time.
-func (s *Store) each(ctx context.Context, filter *Filter, latest int64, state string, do func(*sql.Tx, int64) error) (int, error) {
+// It says when some are done for good.
+func (s *Store) each(ctx context.Context, filter *Filter, latest int64, state string, do func(*sql.Tx, int64) error, done func()) (int, error) {
 	conditions, arguments := filter.where()
 	total := 0
 
@@ -283,6 +284,7 @@ func (s *Store) each(ctx context.Context, filter *Filter, latest int64, state st
 			return total, err
 		}
 
+		done()
 		s.residue.Store(true)
 
 		// The journal would otherwise need as much room as everything together, when there may be little left.
@@ -320,13 +322,30 @@ func portion(rows *sql.Rows) ([]int64, error) {
 func (s *Store) Delete(ctx context.Context, filter *Filter, latest int64) (int, error) {
 	defer s.Queued.Raise()
 
-	return s.each(ctx, filter, latest, "", func(transaction *sql.Tx, id int64) error { return deleteEntry(ctx, transaction, id) })
+	var gone []string
+
+	return s.each(ctx, filter, latest, "", func(transaction *sql.Tx, id int64) error {
+		uid, err := deleteEntry(ctx, transaction, id)
+		if uid != "" {
+			gone = append(gone, uid)
+		}
+
+		return err
+	}, func() {
+		s.Deleted(gone)
+
+		gone = nil
+	})
 }
 
-func deleteEntry(ctx context.Context, transaction *sql.Tx, id int64) error {
-	_, err := transaction.ExecContext(ctx, "DELETE FROM entries WHERE id = ?", id)
+// deleteEntry returns the name of the entry, or nothing when it was gone already.
+func deleteEntry(ctx context.Context, transaction *sql.Tx, id int64) (uid string, err error) {
+	err = transaction.QueryRowContext(ctx, "DELETE FROM entries WHERE id = ? RETURNING uid", id).Scan(&uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 
-	return wrap("delete", err)
+	return uid, wrap("delete", err)
 }
 
 // Export hands out every entry of a form that a filter finds, the oldest first.

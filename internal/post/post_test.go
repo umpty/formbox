@@ -60,11 +60,22 @@ var errOther = errors.New("something else")
 type world struct {
 	*httptest.Server
 
-	store *store.Store
-	post  *post.Post
-	mutex sync.Mutex
-	now   time.Time
-	fail  error
+	store  *store.Store
+	post   *post.Post
+	mutex  sync.Mutex
+	now    time.Time
+	fail   error
+	number int
+}
+
+// next counts, so that no two entries are the same.
+func (w *world) next() int {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+
+	w.number++
+
+	return w.number
 }
 
 func (w *world) clock() time.Time {
@@ -112,20 +123,21 @@ func start(t *testing.T, rate int) *world {
 
 	limits := bodies()
 
-	return startWith(t, rate, &limits)
+	return startWith(t, rate, post.Usual, &limits)
 }
 
-// startWith divides the memory in another way.
-func startWith(t *testing.T, rate int, limits *share.Limits) *world {
+// startWith sets what a visitor can store in a day, and how the memory is divided.
+func startWith(t *testing.T, rate int, budget int64, limits *share.Limits) *world {
 	t.Helper()
 
 	world := &world{now: time.Now()}
 	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), Now: world.clock}))(t)
 	//nolint:gosec // these tokens are colors
 	world.post = assert.Must(post.New(failing{world.store, world}, &post.Options{
-		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Share: *limits},
+		Limits: post.Limits{Upload: 1 << 20, Rate: rate, Visitor: budget, Share: *limits},
 		Public: public, Tokens: "/static/tokens.css", Style: "/static/style.css", Log: slog.New(slog.DiscardHandler), Now: world.clock,
 	}))(t)
+	world.store.Deleted = world.post.Deleted
 	world.Server = httptest.NewServer(world.post)
 
 	t.Cleanup(func() {
@@ -613,7 +625,7 @@ func TestAnswersWhenThereIsNoMemory(t *testing.T) {
 	limits := bodies()
 	limits.Memory, limits.Wait = 100<<10, time.Millisecond
 
-	world := startWith(t, 10, &limits)
+	world := startWith(t, 10, post.Usual, &limits)
 	owner := world.form(t, func(one *store.Form) { one.Uploads = true })
 
 	for range 10 {
@@ -644,23 +656,151 @@ func TestAnswersWhenThereIsNoMemory(t *testing.T) {
 	assert.Contains(t, world.refused(t), post.TooMany+" 10")
 }
 
+// upload sends an entry with a file. No two sizes are the same entry.
+func (w *world) upload(t *testing.T, owner *store.Form, headers map[string]string, size int) answer {
+	t.Helper()
+
+	var body bytes.Buffer
+
+	writer := multipart.NewWriter(&body)
+	part := assert.Must(writer.CreateFormFile("doc", "a.bin"))(t)
+	assert.Must(part.Write(make([]byte, size)))(t)
+	assert.OK(t, writer.WriteField("n", strconv.Itoa(size)))
+	assert.OK(t, writer.Close())
+
+	all := map[string]string{kindHeader: writer.FormDataContentType()}
+	maps.Copy(all, headers)
+
+	return w.call(t, http.MethodPost, post.Prefix+owner.Key, all, body.String())
+}
+
+func takesFiles(one *store.Form) { one.Uploads = true }
+
+// Whoever stored too much learns when there is room again, and then there is.
+func TestSaysHowLongTheBudgetOfAVisitorTakes(t *testing.T) {
+	t.Parallel()
+
+	limits := bodies()
+	world := startWith(t, 1000, 10<<20, &limits)
+	owner := world.form(t, takesFiles)
+
+	for _, from := range []string{"198.51.100.7", "2001:db8:1:2::1"} {
+		headers := map[string]string{cameFor: from, languages: "nl"}
+
+		var refused answer
+
+		for number := range 40 {
+			if refused = world.upload(t, owner, headers, 1<<20-number); refused.status != http.StatusSeeOther {
+				break
+			}
+
+			world.wait(10 * time.Second)
+		}
+
+		assert.Equal(t, "too much", refused.status, http.StatusTooManyRequests)
+
+		seconds := assert.Must(strconv.Atoi(refused.header.Get("Retry-After")))(t)
+		assert.True(t, "some minutes, and not a day", seconds > 60 && seconds < 9000)
+
+		minutes := (seconds + 59) / 60
+		assert.Contains(t, refused.body, fmt.Sprintf("Probeer het over %d:%02d uur opnieuw", minutes/60, minutes%60), `value="10`)
+
+		world.wait(time.Duration(seconds-30) * time.Second)
+		assert.Equal(t, "not before", world.upload(t, owner, headers, 1<<20).status, http.StatusTooManyRequests)
+		world.wait(30 * time.Second)
+		assert.Equal(t, "but then", world.upload(t, owner, headers, 1<<20).status, http.StatusSeeOther)
+	}
+}
+
+func TestDeletingGivesRoomBackToTheVisitor(t *testing.T) {
+	t.Parallel()
+
+	limits := bodies()
+	world := startWith(t, 1000, 10<<20, &limits)
+	owner := world.form(t, takesFiles)
+
+	fill := func() (taken int) {
+		t.Helper()
+
+		for world.upload(t, owner, nil, 1<<20-world.next()).status == http.StatusSeeOther {
+			taken++
+
+			world.wait(10 * time.Second)
+		}
+
+		return taken
+	}
+
+	first := fill()
+	assert.Equal(t, "nearly ten, with what is around the files", first, 9)
+	assert.Must(world.store.Delete(t.Context(), &store.Filter{Chosen: []string{world.latest(t).UID}}, 1<<40))(t)
+	assert.Equal(t, "one was deleted", fill(), 1)
+	assert.Must(world.store.Delete(t.Context(), &store.Filter{}, 1<<40))(t)
+	assert.Equal(t, "all were deleted", fill(), first)
+
+	assert.OK(t, world.store.DeleteForm(t.Context(), owner.ID))
+	owner = world.form(t, takesFiles)
+	assert.Equal(t, "with their form", fill(), first)
+
+	// Half a day later half of the room came back by itself, so deleting gives the other half and no more.
+	_, latest, err := world.store.Count(t.Context(), &store.Filter{})
+	assert.OK(t, err)
+	world.wait(12 * time.Hour)
+
+	later := fill()
+	assert.True(t, fmt.Sprintf("half: %d", later), later == 4 || later == 5)
+	assert.Must(world.store.Delete(t.Context(), &store.Filter{}, latest))(t)
+
+	later = fill()
+	assert.True(t, fmt.Sprintf("the other half: %d", later), later == 4 || later == 5)
+}
+
+func TestASecondClickTakesNoRoom(t *testing.T) {
+	t.Parallel()
+
+	limits := bodies()
+	world := startWith(t, 1000, 10<<20, &limits)
+	owner := world.form(t, takesFiles)
+
+	for number := range 9 {
+		for range 3 {
+			assert.Equal(t, "status", world.upload(t, owner, nil, 1<<20-number).status, http.StatusSeeOther)
+		}
+
+		world.wait(time.Minute)
+	}
+
+	assert.Equal(t, "entries", world.count(t), 9)
+}
+
+func TestTheBudgetOfAVisitorIsASetting(t *testing.T) {
+	t.Parallel()
+
+	limits := bodies()
+
+	for budget, want := range map[int64]int{0: 30, 1: 1, 5 << 20: 4} {
+		world := startWith(t, 1000, budget, &limits)
+		owner := world.form(t, takesFiles)
+		taken := 0
+
+		for number := range 30 {
+			if world.upload(t, owner, nil, 1<<20-number).status == http.StatusSeeOther {
+				taken++
+			}
+
+			world.wait(10 * time.Second)
+		}
+
+		assert.Equal(t, fmt.Sprintf("%d bytes", budget), taken, want)
+	}
+}
+
 func TestOneVisitorDoesNotFillTheStorage(t *testing.T) {
 	t.Parallel()
 
 	world := start(t, 1000)
-	owner := world.form(t, func(one *store.Form) { one.Uploads = true })
-
-	send := func(visitor, size int) int {
-		var body bytes.Buffer
-
-		writer := multipart.NewWriter(&body)
-		part := assert.Must(writer.CreateFormFile("doc", "a.bin"))(t)
-		assert.Must(part.Write(make([]byte, size)))(t)
-		assert.OK(t, writer.WriteField("n", strconv.Itoa(size)))
-		assert.OK(t, writer.Close())
-
-		return world.call(t, http.MethodPost, post.Prefix+owner.Key, with(map[string]string{kindHeader: writer.FormDataContentType()}, visitor), body.String()).status
-	}
+	owner := world.form(t, takesFiles)
+	send := func(visitor, size int) int { return world.upload(t, owner, with(nil, visitor), size).status }
 
 	taken := 0
 

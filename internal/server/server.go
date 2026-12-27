@@ -134,7 +134,7 @@ func (s *Server) assemble(code string) error {
 	}
 
 	s.web = pages
-	limits := post.Limits{Upload: s.settings.MaxUpload, Rate: s.settings.Rate, Storage: s.settings.MaxStorage}
+	limits := post.Limits{Upload: s.settings.MaxUpload, Rate: s.settings.Rate, Storage: s.settings.MaxStorage, Visitor: s.settings.VisitorStorage}
 	limits.Share = s.bodies(&limits)
 
 	// Large entries leave much behind that is not used any more. Without a limit the program would let as much gather as
@@ -150,6 +150,8 @@ func (s *Server) assemble(code string) error {
 	if err != nil {
 		return fmt.Errorf("answers: %w", err)
 	}
+
+	s.store.Deleted = s.post.Deleted
 
 	return nil
 }

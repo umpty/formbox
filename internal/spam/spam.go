@@ -19,6 +19,7 @@ const (
 	stronger = 7
 	strong   = 6
 	medium   = 4
+	pushy    = 3
 	weak     = 2
 
 	manyLinks    = 5
@@ -33,6 +34,9 @@ const (
 	manyPictures = 4
 	loudLetters  = 30
 	loudShare    = 5
+	loudSigns    = 2
+	loudWords    = 2
+	loudWord     = 3
 	manyTopics   = 3
 	reading      = 64 << 10
 
@@ -69,6 +73,7 @@ const (
 	Shortened = "shortened link"
 	Offer     = "reads like advertising"
 	Half      = "reads a little like advertising"
+	Pushy     = "amounts, handles or shouting"
 	Topic     = "what forms are spammed with"
 	Random    = "random letters"
 	Mixed     = "mixed alphabets"
@@ -130,7 +135,7 @@ func Judge(message *Message) []Clue {
 		}
 
 		judge.letters(all)
-		judge.text(Fold(joined(message.Fields, func(name string) bool { return !asksForLink(name) })))
+		judge.text(joined(message.Fields, func(name string) bool { return !asksForLink(name) }))
 	}
 
 	return judge.clues
@@ -206,14 +211,36 @@ func (j *judge) letters(text string) {
 }
 
 func (j *judge) text(text string) {
-	j.found(markup(text), Markup, certain)
-	j.links(text)
-	j.advertising(text)
+	folded := Fold(text)
+
+	j.found(markup(folded), Markup, certain)
+	j.links(folded, j.offer(text, folded))
+	j.phrases(folded)
+}
+
+// offer looks at the words. They never suffice, however sure the table is, because it also takes a customer for a seller
+// now and then. It needs something else that sellers do, or another clue.
+func (j *judge) offer(text, folded string) (found bool) {
+	switch likely := Likely(folded); {
+	case likely >= surely:
+		j.found(true, Offer, stronger)
+		j.found(isPushy(text, folded), Pushy, pushy)
+	case likely >= probably:
+		j.found(true, Offer, strong)
+	case likely >= maybe:
+		j.found(true, Half, weak)
+
+		return false
+	default:
+		return false
+	}
+
+	return true
 }
 
 // links notes one clue about all links together, the worst one. A link is no more suspicious because there are many ways
-// to describe it.
-func (j *judge) links(text string) {
+// to describe it. The table of words knows that there is one, so next to an offer a plain link says nothing new.
+func (j *judge) links(text string, offered bool) {
 	found := links(text)
 
 	switch {
@@ -226,6 +253,7 @@ func (j *judge) links(text string) {
 		j.found(true, Links, strong)
 	case slices.ContainsFunc(found, isShortened):
 		j.found(true, Shortened, medium)
+	case offered:
 	case len(strings.Fields(text)) <= fewWords:
 		j.found(true, Bare, medium)
 	default:
@@ -233,9 +261,9 @@ func (j *judge) links(text string) {
 	}
 }
 
-// advertising looks for what forms are spammed with, and at the words in general. Customers ask about the same things, so
-// the phrases never suffice, not even with a browser that says little.
-func (j *judge) advertising(text string) {
+// phrases looks for what forms are spammed with. Customers ask about the same things, so the phrases never suffice, not
+// even with a browser that says little.
+func (j *judge) phrases(text string) {
 	switch count := topics(text); {
 	case count >= manyTopics:
 		j.found(true, Topic, strong)
@@ -243,16 +271,6 @@ func (j *judge) advertising(text string) {
 		j.found(true, Topic, medium)
 	case count > 0:
 		j.found(true, Topic, weak)
-	default:
-	}
-
-	switch likely := Likely(text); {
-	case likely >= surely:
-		j.found(true, Offer, certain)
-	case likely >= probably:
-		j.found(true, Offer, strong)
-	case likely >= maybe:
-		j.found(true, Half, weak)
 	default:
 	}
 }

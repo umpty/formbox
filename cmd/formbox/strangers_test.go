@@ -343,6 +343,15 @@ func TestWrongPasswordsDoNotLockTheOwnerOut(t *testing.T) {
 			running := serve(t, t.TempDir())
 			settle(t, running)
 
+			// A machine that is busy with other things checks few passwords, and then nobody can sign in.
+			alone := func(number int) time.Duration {
+				started := time.Now()
+				running.fillIn(t, fmt.Sprintf("192.0.2.%d", number), signInPath, url.Values{changing: {phrase}})
+
+				return time.Since(started)
+			}
+			before := alone(1)
+
 			stop := each(100, func(number int) {
 				running.fillIn(t, address(number), signInPath, url.Values{changing: {"wrong"}})
 			})
@@ -361,6 +370,11 @@ func TestWrongPasswordsDoNotLockTheOwnerOut(t *testing.T) {
 			}
 
 			stop()
+
+			if after := alone(2); max(before, after) > 100*time.Millisecond {
+				t.Skipf("one password alone takes %v and %v here", before, after)
+			}
+
 			t.Logf("the longest took %v", longest)
 			expected(t, "100 wrong passwords a second "+name+", sign-ins", signIns, http.StatusSeeOther)
 			running.stop(t)

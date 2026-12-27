@@ -382,6 +382,42 @@ func (s *server) entries(t *testing.T, owner *owner, formID int) map[string]int 
 	return found
 }
 
+func TestTheStorageOfAVisitorIsASetting(t *testing.T) {
+	t.Parallel()
+
+	coverage.Lock()
+	defer coverage.Unlock()
+
+	running := serve(t, t.TempDir(), "--max-upload", "1M", "--visitor-storage", "4M")
+	owner := settle(t, running, uploads, "yes")
+	send := func(number int) int {
+		kind, body := upload(t, strconv.Itoa(number), 1<<20-1000)
+		status, _ := running.ask(t, request{"198.51.100.7", owner.path, kind, bytes.NewReader(body), len(body)})
+
+		return status
+	}
+
+	for number := range 3 {
+		if got := send(number); got != http.StatusSeeOther {
+			t.Fatalf("status = %d", got)
+		}
+	}
+
+	send(3)
+
+	if got := send(4); got != http.StatusTooManyRequests {
+		t.Errorf("beyond the setting: %d", got)
+	}
+
+	submit(t, owner.client, running.address+"/delete", url.Values{"state": {"all"}, "latest": {"9"}})
+
+	if got := send(5); got != http.StatusSeeOther {
+		t.Errorf("after everything was deleted: %d", got)
+	}
+
+	running.stop(t)
+}
+
 func TestLosesNothingWhenItIsKilled(t *testing.T) {
 	t.Parallel()
 

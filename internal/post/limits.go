@@ -1,6 +1,7 @@
 package post
 
 import (
+	"maps"
 	"sync"
 	"time"
 
@@ -27,6 +28,10 @@ const (
 	// budgetShare is the part of the storage that is more than one visitor gets.
 	budgetShare = 32
 	day         = 24 * time.Hour
+	// What takes less than this part of what a visitor can store is not worth to be remembered, and more than this many
+	// entries are not.
+	worthPart    = 1000
+	manyDeposits = 50000
 )
 
 // shares divides what a form gets among the people who fill it in. Everything is in memory only.
@@ -35,9 +40,18 @@ type shares struct {
 	now       func() time.Time
 	// stored is what visitors stored, in bytes, whatever the form.
 	stored *visitor.Purse
+	budget int64
 
 	mutex sync.Mutex
 	forms map[int64]*portion
+	// deposits are the entries of the last day by their names, so that a visitor gets their room back when they are deleted.
+	deposits map[string]deposit
+}
+
+type deposit struct {
+	from visitor.Visitor
+	size int64
+	at   time.Time
 }
 
 // portion is what one form gets. Entries of three kinds have a rate each, so that none takes anything from the others.
@@ -49,7 +63,10 @@ type portion struct {
 }
 
 func newShares(perMinute int, budget int64, now func() time.Time) *shares {
-	return &shares{perMinute: perMinute, now: now, stored: visitor.NewPurse(float64(budget), day), forms: map[int64]*portion{}}
+	return &shares{
+		perMinute: perMinute, now: now, stored: visitor.NewPurse(float64(budget), day), budget: budget,
+		forms: map[int64]*portion{}, deposits: map[string]deposit{},
+	}
 }
 
 func (s *shares) of(formID int64) *portion {
@@ -97,15 +114,65 @@ func (s *shares) spend(formID int64, from *visitor.Visitor, suspected bool) (hur
 	return hurried, ""
 }
 
-// store takes room from what a visitor can store in a day. The result gives it back when it was not used.
-func (s *shares) store(from *visitor.Visitor, size int64) (back func(), taken bool) {
-	if from.Shared {
-		return func() {}, true
+// store takes room from what a visitor can store in a day. Without enough of it, the answer is how long that takes.
+func (s *shares) store(from *visitor.Visitor, size int64) (wait time.Duration, taken bool) {
+	if from.Shared || s.stored.Take(from, float64(size), s.now()) {
+		return 0, true
 	}
 
-	if !s.stored.Take(from, float64(size), s.now()) {
-		return nil, false
+	return s.stored.Wait(from, float64(size), s.now()), false
+}
+
+// back returns room that was not used after all.
+func (s *shares) back(from *visitor.Visitor, size int64) {
+	if !from.Shared {
+		s.stored.Give(from, float64(size), s.now())
+	}
+}
+
+// keep remembers whose room an entry takes. A second click takes none.
+func (s *shares) keep(uid string, from *visitor.Visitor, size int64) {
+	if from.Shared || size < s.budget/worthPart {
+		return
 	}
 
-	return func() { s.stored.Give(from, float64(size), s.now()) }, true
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	if _, known := s.deposits[uid]; known {
+		s.back(from, size)
+
+		return
+	}
+
+	now := s.now()
+
+	if len(s.deposits) >= manyDeposits {
+		maps.DeleteFunc(s.deposits, func(_ string, one deposit) bool { return now.Sub(one.at) >= day })
+	}
+
+	if len(s.deposits) < manyDeposits {
+		s.deposits[uid] = deposit{from: *from, size: size, at: now}
+	}
+}
+
+// deleted gives the room of entries back to those who sent them. A part of it came back by itself since then.
+func (s *shares) deleted(uids []string) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	now := s.now()
+
+	for _, uid := range uids {
+		one, known := s.deposits[uid]
+		if !known {
+			continue
+		}
+
+		delete(s.deposits, uid)
+
+		if left := 1 - float64(now.Sub(one.at))/float64(day); left > 0 {
+			s.stored.Give(&one.from, float64(one.size)*left, now)
+		}
+	}
 }
