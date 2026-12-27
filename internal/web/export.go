@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -121,7 +122,7 @@ func (w *Web) exportCSV(ctx context.Context, writer http.ResponseWriter, filter 
 	// Whoever sends entries chooses the names, and could make a table of millions of columns.
 	names = names[:min(len(names), manyColumns)]
 
-	first := []string{byteOrder + "received_at", "id", "state"}
+	first := []string{byteOrder + "received_at", "id", "state", "times"}
 	for _, name := range names {
 		first = append(first, cell(name))
 	}
@@ -144,7 +145,7 @@ func (w *Web) exportCSV(ctx context.Context, writer http.ResponseWriter, filter 
 }
 
 func row(entry *store.Entry, names []string) []string {
-	cells := []string{machineTime(entry.ReceivedAt), entry.UID, entry.State}
+	cells := []string{machineTime(entry.ReceivedAt), entry.UID, entry.State, strconv.Itoa(entry.Copies)}
 	values := map[string][]string{}
 
 	for _, field := range entry.Fields {

@@ -79,7 +79,7 @@ func Run(ctx context.Context, settings *Settings, version string, log *slog.Logg
 	}
 
 	opened, err := store.Open(ctx, store.Options{
-		Directory: settings.Data, MaxStorage: settings.MaxStorage, MinFree: settings.MinFree, Now: server.now,
+		Directory: settings.Data, MaxStorage: settings.MaxStorage, MinFree: settings.MinFree, Largest: settings.MaxUpload, Now: server.now,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", settings.Data, err)
@@ -377,8 +377,14 @@ func (s *Server) ready(writer http.ResponseWriter, request *http.Request) {
 	case err != nil:
 		s.log.Error("not ready", "error", err)
 		fail("the size of the storage is not known")
-	case usage.Full:
+	case usage.Level == store.Full:
 		fail("the storage is full")
+	case usage.Level == store.Tight:
+		say(writer, "ok, but the storage is almost full\n")
+	case usage.Worst() == store.Full:
+		say(writer, "ok, but the part of the storage for a form is full\n")
+	case usage.Worst() == store.Tight:
+		say(writer, "ok, but the part of the storage for a form is almost full\n")
 	default:
 		say(writer, "ok\n")
 	}
@@ -457,20 +463,17 @@ func (s *Server) clean(ctx context.Context) {
 }
 
 func (s *Server) cleanAll(ctx context.Context) {
-	var unsent int64
-
 	for more := true; more && ctx.Err() == nil; {
 		cleaned, err := s.store.Clean(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.log.Error("old entries are not deleted", "error", err)
 		}
 
-		unsent += cleaned.Unsent
-		more = cleaned.More
-	}
+		for _, one := range cleaned.Unsent {
+			s.log.Warn("an entry was deleted by age before it was sent or done", "form", one.FormID, "entry", one.UID, "received", one.ReceivedAt)
+		}
 
-	if unsent > 0 {
-		s.log.Warn("entries were deleted by age before they were sent or done", "count", unsent)
+		more = cleaned.More
 	}
 
 	if err := s.store.Summarize(ctx); err != nil && ctx.Err() == nil {

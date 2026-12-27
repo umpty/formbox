@@ -4,6 +4,8 @@ package post
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"embed"
 	"encoding/binary"
@@ -15,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,7 +64,16 @@ const (
 	NextField = "_next"
 	// LanguageField is the language of the answer.
 	LanguageField = "_lang"
-	otherTrap     = "_gotcha"
+	// OnceField has a value that is different each time that somebody opens the page. The same one means the same entry.
+	OnceField = "_once"
+	otherTrap = "_gotcha"
+)
+
+const (
+	// clickTime is how long the same content of the same visitor counts as a second click, and onceTime with OnceField.
+	clickTime = 10 * time.Second
+	onceTime  = time.Hour
+	longOnce  = 200
 )
 
 // The reasons to refuse an entry, as the pages of the owner show them.
@@ -129,6 +141,8 @@ type Post struct {
 	pages  *template.Template
 	room   *share.Room
 	shares *shares
+	// secret makes hashes that say nothing once the program ended.
+	secret []byte
 	// blind is set when entries come through a proxy that does not say from whom.
 	blind atomic.Bool
 
@@ -166,7 +180,7 @@ func New(storage Store, options *Options) (*Post, error) {
 
 	return &Post{
 		store: storage, limits: &options.Limits, public: options.Public, tokens: options.Tokens, style: options.Style, texts: texts, log: options.Log, now: options.Now, pages: parsed,
-		room: share.New(&options.Limits.Share), shares: newShares(options.Limits.Rate, options.Limits.budget(), options.Now), refused: map[refusal]int64{},
+		room: share.New(&options.Limits.Share), shares: newShares(options.Limits.Rate, options.Limits.budget(), options.Now), secret: []byte(rand.Text()), refused: map[refusal]int64{},
 	}, nil
 }
 
@@ -224,6 +238,7 @@ type visit struct {
 	filled  *form.Form
 	next    string
 	said    string
+	once    string
 	trapped bool
 	// place is what the body takes while it is on its way.
 	place *share.Body
@@ -348,6 +363,7 @@ func (p *Post) take(visit *visit) {
 func (*Post) fill(visit *visit, filled *form.Form) {
 	visit.filled = filled
 	visit.next, visit.said = filled.Take(NextField), filled.Take(LanguageField)
+	visit.once = filled.Take(OnceField)
 	visit.trapped = filled.Take(TrapField)+filled.Take(otherTrap) != ""
 }
 
@@ -474,8 +490,9 @@ func (p *Post) arrival(visit *visit, clues []spam.Clue) *store.Arrival {
 	title, excerpt := visit.filled.Summary()
 	arrival := &store.Arrival{
 		Form: visit.form, ReceivedAt: p.now(), Fields: visit.filled.Fields, Files: visit.filled.Files, Title: title, Excerpt: excerpt,
-		Clues: clues, Suspected: spam.Sum(clues) >= spam.Enough, Site: visit.origin, Digest: digest(visit.filled),
+		Clues: clues, Suspected: spam.Sum(clues) >= spam.Enough, Site: visit.origin,
 	}
+	arrival.Digest, arrival.Again = p.same(visit)
 
 	if visit.form.KeepAddress && !visit.visitor.Shared {
 		arrival.Address = visit.visitor.Address
@@ -507,10 +524,18 @@ func (p *Post) judge(visit *visit) []spam.Clue {
 	})...)
 }
 
-// digest is the same for the same content. Every part has its length in front, so that no two contents look alike.
-func digest(filled *form.Form) []byte {
-	sum := sha256.New()
+// same recognizes a second click: a hash of the entry with who sent it, and how long the same one is no new entry. Two
+// people often give the same answer, also from one address, so in doubt every entry stands for itself.
+func (p *Post) same(visit *visit) (digest []byte, again time.Duration) {
+	switch {
+	case visit.once != "" && len(visit.once) <= longOnce:
+		again = onceTime
+	case !visit.visitor.Shared && isPersonal(visit.filled):
+		again = clickTime
+	}
 
+	sum := hmac.New(sha256.New, p.secret)
+	// Every part has its length in front, so that no two contents look alike.
 	add := func(parts ...string) {
 		for _, part := range parts {
 			var length [8]byte
@@ -521,15 +546,26 @@ func digest(filled *form.Form) []byte {
 		}
 	}
 
-	for _, field := range filled.Fields {
+	header := visit.request.Header
+	add(visit.visitor.Address, header.Get("User-Agent"), header.Get("Accept-Language"), visit.once, strconv.FormatBool(visit.trapped))
+
+	for _, field := range visit.filled.Fields {
 		add("field", field.Name, field.Value)
 	}
 
-	for _, file := range filled.Files {
+	for _, file := range visit.filled.Files {
 		add("file", file.Field, file.Name, file.Type, string(file.Content))
 	}
 
-	return sum.Sum(nil)
+	return sum.Sum(nil), again
+}
+
+// isPersonal tells whether an entry has something that two people do not both send: a file or their mail address. The
+// answers of a poll have none, and neither has a date, a rating or a consent.
+func isPersonal(filled *form.Form) bool {
+	return len(filled.Files) > 0 || slices.ContainsFunc(filled.Fields, func(field form.Field) bool {
+		return strings.Contains(strings.ToLower(field.Name), "mail") && strings.Contains(field.Value, "@")
+	})
 }
 
 func (p *Post) refuse(visit *visit, reason string) {

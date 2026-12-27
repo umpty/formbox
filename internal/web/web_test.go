@@ -40,9 +40,10 @@ const (
 )
 
 const (
-	phrase = "a quiet lamp in june"
-	code   = "ABCDEFGHIJKL"
-	uidOf  = "uid"
+	phrase       = "a quiet lamp in june"
+	code         = "ABCDEFGHIJKL"
+	uidOf        = "uid"
+	settingsPath = "/settings"
 )
 
 var errRefused = errors.New("connect: refused")
@@ -63,8 +64,15 @@ type world struct {
 func start(t *testing.T, server *mail.Server) *world {
 	t.Helper()
 
+	return startWith(t, server, 0)
+}
+
+// startWith limits the storage.
+func startWith(t *testing.T, server *mail.Server, storage int64) *world {
+	t.Helper()
+
 	world := &world{}
-	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), Passed: func() time.Duration {
+	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), MaxStorage: storage, Passed: func() time.Duration {
 		world.mutex.Lock()
 		defer world.mutex.Unlock()
 
@@ -222,7 +230,7 @@ func TestLetsNobodyElseIn(t *testing.T) {
 	owner := world.client
 	stranger := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-	for _, path := range []string{"/", "/entries/" + uid, "/entries/" + uid + "/files/1", "/export?form=1&as=csv", formsPath, "/forms/1", "/forms/1/delete", "/settings", "/nothing"} {
+	for _, path := range []string{"/", "/entries/" + uid, "/entries/" + uid + "/files/1", "/export?form=1&as=csv", formsPath, "/forms/1", "/forms/1/delete", settingsPath, "/nothing"} {
 		world.client = stranger
 		got := world.call(t, http.MethodGet, path, nil)
 		assert.Equal(t, path, got.status, http.StatusSeeOther)
@@ -456,16 +464,72 @@ func TestExports(t *testing.T) {
 	assert.Contains(t, got.header.Get("Content-Disposition"), "Contact.csv")
 
 	table := assert.Must(csv.NewReader(strings.NewReader(strings.TrimPrefix(got.body, "\ufeff"))).ReadAll())(t)
-	assert.Equal(t, "names", table[0], []string{"received_at", "id", "state", nameField, "'@x", "message", "files", "other fields"})
-	assert.Equal(t, "values", table[1][3:], []string{"'=cmd|'/c calc'!A1\nsecond", "a,\"b\"\nc", "", "'-a.txt", ""})
+	assert.Equal(t, "names", table[0], []string{"received_at", "id", "state", "times", nameField, "'@x", "message", "files", "other fields"})
+	assert.Equal(t, "values", table[1][4:], []string{"'=cmd|'/c calc'!A1\nsecond", "a,\"b\"\nc", "", "'-a.txt", ""})
 	assert.Equal(t, "rows", len(table), 3)
 
 	lines := strings.Split(strings.TrimSpace(world.get(t, "/export?form=1&as=json")), "\n")
 	assert.Equal(t, "lines", len(lines), 2)
-	assert.Contains(t, lines[0], `{"name":"name","value":"=cmd|'/c calc'!A1"}`, "/files/1")
+	assert.Contains(t, lines[0], `{"name":"name","value":"=cmd|'/c calc'!A1"}`, "/files/1", `"times":1`)
 	assert.Equal(t, "nothing", world.call(t, http.MethodGet, "/export?form=1", nil).status, http.StatusNotFound)
 	assert.Equal(t, "no form", world.call(t, http.MethodGet, "/export?as=csv", nil).status, http.StatusNotFound)
 }
+
+// Whoever clicked twice is one entry, and everything that shows it says so.
+func TestSaysHowOftenAnEntryCame(t *testing.T) {
+	t.Parallel()
+
+	world := start(t, nil).enter(t)
+	world.form(t)
+
+	click := func(one *store.Arrival) { one.Digest, one.Again = []byte("same"), time.Minute }
+	uid := world.add(t, click)
+	assert.Lacks(t, world.get(t, "/")+world.get(t, "/entries/"+uid), "times")
+	world.add(t, click)
+	world.add(t, click)
+
+	assert.Contains(t, world.get(t, "/"), "sent 3 times")
+	assert.Contains(t, world.get(t, "/entries/"+uid), "sent 3 times</dd>")
+	assert.Contains(t, world.get(t, "/export?form=1&as=csv"), ","+uid+",new,3,")
+	assert.Contains(t, world.get(t, "/export?form=1&as=json"), `"times":3`)
+}
+
+func TestSaysOnEveryPageWhenThereIsLittleRoom(t *testing.T) {
+	t.Parallel()
+
+	world := startWith(t, nil, 64<<20).enter(t)
+	world.form(t)
+	world.form(t)
+	assert.Lacks(t, world.get(t, "/"), "the storage", "Storage almost")
+
+	fill := func(formID int64, size int) {
+		t.Helper()
+
+		for number := range 1000 {
+			one := &store.Arrival{Form: &store.Form{ID: formID}, Fields: []form.Field{{Name: "a", Value: strings.Repeat(strconv.Itoa(number%10), size)}}}
+			if _, err := world.store.Add(one); err != nil {
+				return
+			}
+
+			if usage := assert.Must(world.store.Usage(t.Context()))(t); size == small && usage.Worst() > store.Roomy {
+				return
+			}
+		}
+	}
+
+	fill(1, small)
+
+	for _, path := range []string{"/", formsPath, settingsPath} {
+		assert.Contains(t, world.get(t, path), `<a href="/?form=1&amp;state=all">Contact</a>: part of the storage almost full`)
+	}
+
+	fill(1, 250<<10)
+	assert.Contains(t, world.get(t, "/"), "</a>: part of the storage full, entries are refused")
+	fill(2, 250<<10)
+	assert.Contains(t, world.get(t, "/"), "Storage full, entries are refused")
+}
+
+const small = 200 << 10
 
 func TestStrangersDoNotMakeTheTableWide(t *testing.T) {
 	t.Parallel()
@@ -483,8 +547,8 @@ func TestStrangersDoNotMakeTheTableWide(t *testing.T) {
 
 	got := strings.TrimPrefix(world.get(t, "/export?form=1&as=csv"), "\ufeff")
 	table := assert.Must(csv.NewReader(strings.NewReader(got)).ReadAll())(t)
-	assert.Equal(t, "columns", len(table[0]), 3+200+2)
-	assert.Contains(t, table[3][204], "2-0: v", "2-149: v")
+	assert.Equal(t, "columns", len(table[0]), 4+200+2)
+	assert.Contains(t, table[3][205], "2-0: v", "2-149: v")
 }
 
 func TestCellsAreNoFormulas(t *testing.T) {
@@ -512,7 +576,7 @@ func TestSaysWhenMailDoesNotArrive(t *testing.T) {
 	assert.OK(t, world.store.Settle(t.Context(), 1, store.Result{Error: "550 <b>no</b>", Next: &later}))
 	assert.OK(t, world.store.Settle(t.Context(), 2, store.Result{Error: "x"}))
 
-	for _, path := range []string{"/", formsPath, "/settings", "/entries/" + uid} {
+	for _, path := range []string{"/", formsPath, settingsPath, "/entries/" + uid} {
 		assert.Contains(t, world.get(t, path), "Mail does not arrive", "1 waiting", "550 &lt;b&gt;no&lt;/b&gt;", "Webhooks do not arrive", "1 given up")
 	}
 
@@ -527,7 +591,7 @@ func TestSaysWhenMailDoesNotArrive(t *testing.T) {
 	assert.Equal(t, "no entry", world.post(t, "/entries/x/retry").status, http.StatusNotFound)
 	assert.Lacks(t, world.get(t, "/entries/"+uid), "given up")
 
-	page := world.get(t, "/settings")
+	page := world.get(t, settingsPath)
 	assert.Contains(t, page, "mail.example.org:587", "starttls", "forms@example.org")
 	assert.Lacks(t, page, "geheim", "X-Forwarded-For")
 	assert.Contains(t, world.post(t, "/settings/mail", "to", "me@example.org").body, "The mail server took it")

@@ -1,6 +1,7 @@
 package post
 
 import (
+	"crypto/rand"
 	_ "embed" // the texts
 	"encoding/json"
 	"fmt"
@@ -148,7 +149,12 @@ func (p *Post) answer(visit *visit, status int, say say) {
 func hiddenFields(visit *visit) []form.Field {
 	var hidden []form.Field
 
-	for _, one := range []form.Field{{Name: NextField, Value: visit.next}, {Name: LanguageField, Value: visit.said}} {
+	once := visit.once
+	if once == "" {
+		once = rand.Text()
+	}
+
+	for _, one := range []form.Field{{Name: NextField, Value: visit.next}, {Name: LanguageField, Value: visit.said}, {Name: OnceField, Value: once}} {
 		if one.Value != "" {
 			hidden = append(hidden, one)
 		}

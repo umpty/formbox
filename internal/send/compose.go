@@ -25,6 +25,10 @@ func Text(formName string, entry *store.Entry, page string) string {
 
 	_, _ = fmt.Fprintf(&text, "%s, %s\n", visible.Text(formName, ""), entry.ReceivedAt.UTC().Format("2006-01-02 15:04 UTC"))
 
+	if entry.Copies > 1 {
+		_, _ = fmt.Fprintf(&text, "sent %d times\n", entry.Copies)
+	}
+
 	for _, field := range entry.Fields {
 		_, _ = fmt.Fprintf(&text, "\n%s\n", visible.Text(field.Name, ""))
 
@@ -82,10 +86,29 @@ func (s *Sender) summaryOf(owner *store.Form, delivery *store.Delivery) *mail.Me
 		}
 	}
 
-	return &mail.Message{
-		ID: delivery.UID, To: delivery.Target, Subject: fmt.Sprintf("%s: %d entries", owner.Name, delivery.Summary.New+delivery.Summary.Suspected),
-		Text: text.String(), Date: s.options.Now(),
+	subject := fmt.Sprintf("%s: %d entries", owner.Name, delivery.Summary.New+delivery.Summary.Suspected)
+
+	if storage := storageText(delivery.Summary.Storage); storage != "" {
+		_, _ = fmt.Fprintf(&text, "%s\n%s/settings\n\n", storage, s.options.Page)
+
+		if delivery.Summary.New+delivery.Summary.Suspected == 0 {
+			subject = owner.Name + ": " + storage
+		}
 	}
+
+	return &mail.Message{ID: delivery.UID, To: delivery.Target, Subject: subject, Text: text.String(), Date: s.options.Now()}
+}
+
+func storageText(level store.Level) string {
+	switch level {
+	case store.Tight:
+		return "The storage for this form is almost full"
+	case store.Full:
+		return "The storage for this form is full, entries are refused"
+	case store.Roomy:
+	}
+
+	return ""
 }
 
 type hookFile struct {
@@ -106,6 +129,7 @@ type hookEntry struct {
 	Form       string      `json:"form"`
 	FormName   string      `json:"form_name"`
 	ReceivedAt time.Time   `json:"received_at"`
+	Times      int         `json:"times"`
 	URL        string      `json:"url"`
 	Fields     []hookField `json:"fields"`
 	Files      []hookFile  `json:"files"`
@@ -115,7 +139,7 @@ type hookEntry struct {
 func Payload(page, key, name string, entry *store.Entry) ([]byte, error) {
 	address := page + "/entries/" + entry.UID
 	payload := hookEntry{
-		ID: entry.UID, Form: key, FormName: name, ReceivedAt: entry.ReceivedAt.UTC(), URL: address, Fields: []hookField{}, Files: []hookFile{},
+		ID: entry.UID, Form: key, FormName: name, ReceivedAt: entry.ReceivedAt.UTC(), Times: entry.Copies, URL: address, Fields: []hookField{}, Files: []hookFile{},
 	}
 
 	for _, field := range entry.Fields {

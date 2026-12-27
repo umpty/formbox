@@ -25,6 +25,8 @@ const (
 	// only say that something is suspected.
 	summaryPause   = time.Hour
 	suspicionPause = 24 * time.Hour
+	// warningPause is the time between two warnings about the storage.
+	warningPause = 24 * time.Hour
 	// summaryLife is how long a summary stays after it was made.
 	summaryLife = 7 * 24 * time.Hour
 )
@@ -49,6 +51,8 @@ type Delivery struct {
 type Summary struct {
 	New       int64 `json:"new"`
 	Suspected int64 `json:"suspected"`
+	// Storage is how full the room for the form is, when it is time to warn.
+	Storage Level `json:"storage,omitempty"`
 }
 
 // Result is how an attempt went. A nil Next with an error means that it was the last one.
@@ -183,41 +187,37 @@ func (s *Store) Trouble(ctx context.Context) ([]Trouble, error) {
 	})
 }
 
-// Summarize plans mails about entries that were not mailed one by one, when it is time for that.
+// Summarize plans mails about entries that were not mailed one by one, and about a storage that gets full, when it is
+// time for that.
 func (s *Store) Summarize(ctx context.Context) error {
 	defer s.Queued.Raise()
+
+	usage, err := s.Usage(ctx)
+	if err != nil {
+		return err
+	}
 
 	tick := s.tick()
 
 	return s.transaction(ctx, func(transaction *sql.Tx) error {
-		rows, err := transaction.QueryContext(ctx, `SELECT f.id, f.recipients, count(*) FILTER (WHERE e.state <> 'suspected'), count(*) FILTER (WHERE e.state = 'suspected')
-			FROM entries e JOIN forms f ON f.id = e.form_id WHERE e.unsaid = 1 AND f.deleted = 0 AND f.recipients <> '[]'
-			AND (f.summary_tick IS NULL OR f.summary_tick <= ?1 OR f.summary_tick <= ?2 AND e.form_id IN (SELECT form_id FROM entries WHERE unsaid = 1 AND state <> 'suspected'))
-			GROUP BY f.id`, (tick - suspicionPause).Milliseconds(), (tick - summaryPause).Milliseconds())
-		if err != nil {
-			return wrap("summary", err)
-		}
-
-		type plan struct {
-			Summary
-
-			form       int64
-			recipients string
-		}
-
-		plans, err := collectRows(rows, func(scan func(...any) error) (plan, error) {
-			var one plan
-
-			failure := scan(&one.form, &one.recipients, &one.New, &one.Suspected)
-
-			return one, wrap("summary", failure)
-		})
+		plans, err := unsaid(ctx, transaction, tick)
 		if err != nil {
 			return err
 		}
 
-		for _, one := range plans {
-			if err := s.planSummary(ctx, transaction, one.form, one.recipients, one.Summary); err != nil {
+		warnings, err := s.warnings(ctx, transaction, &usage, tick)
+		if err != nil {
+			return err
+		}
+
+		for form, level := range warnings {
+			plan := plans[form]
+			plan.Storage = level
+			plans[form] = plan
+		}
+
+		for form, summary := range plans {
+			if err := s.planSummary(ctx, transaction, form, summary); err != nil {
 				return err
 			}
 		}
@@ -226,27 +226,95 @@ func (s *Store) Summarize(ctx context.Context) error {
 	})
 }
 
-func (s *Store) planSummary(ctx context.Context, transaction *sql.Tx, formID int64, recipients string, summary Summary) error {
+// unsaid counts what belongs in a summary now.
+func unsaid(ctx context.Context, transaction *sql.Tx, tick time.Duration) (map[int64]Summary, error) {
+	rows, err := transaction.QueryContext(ctx, `SELECT f.id, count(*) FILTER (WHERE e.state <> 'suspected'), count(*) FILTER (WHERE e.state = 'suspected')
+		FROM entries e JOIN forms f ON f.id = e.form_id WHERE e.unsaid = 1 AND f.deleted = 0 AND f.recipients <> '[]'
+		AND (f.summary_tick IS NULL OR f.summary_tick <= ?1 OR f.summary_tick <= ?2 AND e.form_id IN (SELECT form_id FROM entries WHERE unsaid = 1 AND state <> 'suspected'))
+		GROUP BY f.id`, (tick - suspicionPause).Milliseconds(), (tick - summaryPause).Milliseconds())
+	if err != nil {
+		return nil, wrap("summary", err)
+	}
+
+	plans := map[int64]Summary{}
+
+	_, err = collectRows(rows, func(scan func(...any) error) (struct{}, error) {
+		var (
+			form int64
+			one  Summary
+		)
+
+		failure := scan(&form, &one.New, &one.Suspected)
+		plans[form] = one
+
+		return struct{}{}, wrap("summary", failure)
+	})
+
+	return plans, err
+}
+
+// warnings finds the forms whose recipients have to know that there is little room: once a day, and at once when it got
+// worse. When it is about the whole storage, nobody needs a mail for each of his forms.
+func (*Store) warnings(ctx context.Context, transaction *sql.Tx, usage *Usage, tick time.Duration) (map[int64]Level, error) {
+	warnings, levels := map[int64]Level{}, map[int64]Level{}
+	for _, one := range usage.Forms {
+		levels[one.ID] = one.Level
+	}
+
+	rows, err := transaction.QueryContext(ctx, `SELECT id, recipients, CASE WHEN warned_tick > ? THEN warned_level ELSE 0 END FROM forms
+		WHERE deleted = 0 AND recipients <> '[]' ORDER BY id`, (tick - warningPause).Milliseconds())
+	if err != nil {
+		return nil, wrap("warning", err)
+	}
+
+	told := map[string]bool{}
+
+	_, err = collectRows(rows, func(scan func(...any) error) (struct{}, error) {
+		var (
+			form       int64
+			recipients string
+			said       Level
+		)
+
+		failure := scan(&form, &recipients, &said)
+		level := max(levels[form], usage.Level)
+
+		if level > said && (level > usage.Level || !told[recipients]) {
+			warnings[form] = level
+		}
+
+		told[recipients] = true
+
+		return struct{}{}, wrap("warning", failure)
+	})
+
+	return warnings, err
+}
+
+func (s *Store) planSummary(ctx context.Context, transaction *sql.Tx, formID int64, summary Summary) error {
 	note, err := json.Marshal(summary)
 	if err != nil {
 		return wrap("summary", err)
 	}
 
 	tick := s.tick().Milliseconds()
-
-	for _, step := range []struct {
-		query     string
-		arguments []any
-	}{
-		{`INSERT INTO deliveries (uid, form_id, kind, target, note, next_at, tick) SELECT lower(hex(randomblob(16))), ?1, 'mail', value, ?2, ?3, ?4
-			FROM json_each(?5)`, []any{formID, string(note), stamp(s.options.Now()), tick, recipients}},
-		{"UPDATE entries SET unsaid = 0 WHERE form_id = ? AND unsaid = 1", []any{formID}},
-		{"UPDATE forms SET summary_tick = ? WHERE id = ?", []any{tick, formID}},
-	} {
-		if _, err := transaction.ExecContext(ctx, step.query, step.arguments...); err != nil {
-			return wrap("summary", err)
+	do := func(query string, arguments ...any) {
+		if err == nil {
+			_, err = transaction.ExecContext(ctx, query, arguments...)
 		}
 	}
 
-	return nil
+	do(`INSERT INTO deliveries (uid, form_id, kind, target, note, next_at, tick) SELECT lower(hex(randomblob(16))), f.id, 'mail', value, ?2, ?3, ?4
+		FROM forms f, json_each(f.recipients) WHERE f.id = ?1`, formID, string(note), stamp(s.options.Now()), tick)
+
+	if summary.New+summary.Suspected > 0 {
+		do("UPDATE entries SET unsaid = 0 WHERE form_id = ? AND unsaid = 1", formID)
+		do("UPDATE forms SET summary_tick = ? WHERE id = ?", tick, formID)
+	}
+
+	if summary.Storage > Roomy {
+		do("UPDATE forms SET warned_tick = ?, warned_level = ? WHERE id = ?", tick, summary.Storage, formID)
+	}
+
+	return wrap("summary", err)
 }

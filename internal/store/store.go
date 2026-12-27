@@ -45,6 +45,8 @@ type Options struct {
 	MaxStorage int64
 	// MinFree is how many bytes of the disk stay free.
 	MinFree int64
+	// Largest is the size of the largest files of one entry, for which there should be room.
+	Largest int64
 	// Beside allows to work next to a running server.
 	Beside bool
 	// Now gives the time. The default is the clock of the machine.

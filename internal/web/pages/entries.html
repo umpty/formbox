@@ -56,7 +56,7 @@
               <a class="line" href="{{.Address}}"{{if .Current}} aria-current="true"{{end}}>
                 <span class="who">{{with .Title}}{{plain .}}{{else}}No name{{end}}</span>
                 <span class="rest">{{plain .Excerpt}}</span>
-                <span class="from">{{plain .FormName}}{{if .Files}}, {{.Files}} {{if eq .Files 1}}file{{else}}files{{end}}{{end}}
+                <span class="from">{{plain .FormName}}{{if .Files}}, {{.Files}} {{if eq .Files 1}}file{{else}}files{{end}}{{end}}{{if gt .Copies 1}}, sent {{.Copies}} times{{end}}
                   {{- if .Failed}}, <span class="bad">not sent</span>{{else if .Waiting}}, <span class="wait">waiting</span>{{end}}
                   {{- if and (eq $filter.State "all") (ne .State "new")}}, {{.State}}{{end}}</span>
                 <span class="when">{{template "time" .ReceivedAt}}</span>
@@ -122,7 +122,7 @@
           </dl>
           <dl class="facts">
             <dt>Form</dt><dd><a href="/forms/{{.FormID}}">{{plain .FormName}}</a></dd>
-            <dt>Received</dt><dd>{{template "time" .ReceivedAt}}{{if gt .Copies 1}}, {{.Copies}} times{{end}}</dd>
+            <dt>Received</dt><dd>{{template "time" .ReceivedAt}}{{if gt .Copies 1}}, sent {{.Copies}} times{{end}}</dd>
             {{- with .Site}}
             <dt>Site</dt><dd>{{plain .}}</dd>
             {{- end}}
