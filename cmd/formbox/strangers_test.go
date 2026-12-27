@@ -215,7 +215,7 @@ func (s storm) rage(t *testing.T, running *server) (stop func() int) {
 		over = true
 
 		for conn := range open {
-			shut(t, conn)
+			check(t, conn.SetReadDeadline(time.Unix(1, 0)))
 		}
 
 		mutex.Unlock()
