@@ -292,7 +292,19 @@ func (p *Post) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 // policy is what the answers may do. An entry that is sent again can end on a page of the owner, and some browsers
 // also hold a redirect against the policy.
 func policy(sites []string) string {
-	return "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action " + strings.Join(append([]string{"'self'"}, sites...), " ")
+	allowed := []string{"'self'"}
+
+	for _, site := range sites {
+		allowed = append(allowed, site)
+
+		if scheme, host, _ := strings.Cut(site, "://"); strings.HasPrefix(host, prefixWWW) {
+			allowed = append(allowed, scheme+"://"+strings.TrimPrefix(host, prefixWWW))
+		} else {
+			allowed = append(allowed, scheme+"://"+prefixWWW+host)
+		}
+	}
+
+	return "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action " + strings.Join(allowed, " ")
 }
 
 // allow lets a script on one of the sites of the form read the answer.
@@ -308,7 +320,21 @@ func (p *Post) allow(visit *visit) {
 
 // isHome tells whether an entry comes from a site of the form. The page that gives an entry back counts too.
 func (p *Post) isHome(visit *visit) bool {
-	return len(visit.form.Sites) == 0 || visit.origin == p.public || slices.Contains(visit.form.Sites, visit.origin)
+	return len(visit.form.Sites) == 0 || visit.origin == p.public || isSite(visit.form, visit.origin)
+}
+
+const prefixWWW = "www."
+
+// isSite tells whether an address is on a site of the form. With and without www, and with and without encryption, it is
+// the same site.
+func isSite(owner *store.Form, origin string) bool {
+	return slices.ContainsFunc(owner.Sites, func(site string) bool { return siteOf(site) == siteOf(origin) })
+}
+
+func siteOf(origin string) string {
+	scheme, host, _ := strings.Cut(strings.ToLower(origin), "://")
+
+	return strings.TrimPrefix(strings.TrimSuffix(host, map[string]string{"http": ":80", "https": ":443"}[scheme]), prefixWWW)
 }
 
 // origin returns the site that a request says it comes from. Some browsers hide it.
@@ -536,13 +562,16 @@ func (p *Post) same(visit *visit) (digest []byte, again time.Duration) {
 
 	sum := hmac.New(sha256.New, p.secret)
 	// Every part has its length in front, so that no two contents look alike.
+	content := func(part []byte) {
+		var length [8]byte
+
+		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
+		sum.Write(length[:])
+		sum.Write(part)
+	}
 	add := func(parts ...string) {
 		for _, part := range parts {
-			var length [8]byte
-
-			binary.BigEndian.PutUint64(length[:], uint64(len(part)))
-			sum.Write(length[:])
-			sum.Write([]byte(part))
+			content([]byte(part))
 		}
 	}
 
@@ -554,7 +583,8 @@ func (p *Post) same(visit *visit) (digest []byte, again time.Duration) {
 	}
 
 	for _, file := range visit.filled.Files {
-		add("file", file.Field, file.Name, file.Type, string(file.Content))
+		add("file", file.Field, file.Name, file.Type)
+		content(file.Content)
 	}
 
 	return sum.Sum(nil), again

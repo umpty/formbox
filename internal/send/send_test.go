@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	netmail "net/mail"
@@ -56,18 +57,27 @@ func (c *clock) wait(duration time.Duration) {
 }
 
 type world struct {
-	store *store.Store
-	clock *clock
-	log   *strings.Builder
+	store  *store.Store
+	sender *send.Sender
+	clock  *clock
+	log    *strings.Builder
 }
 
 func start(t *testing.T, server *mail.Server) *world {
 	t.Helper()
 
+	return startWith(t, server, 0)
+}
+
+// startWith limits the storage.
+func startWith(t *testing.T, server *mail.Server, storage int64) *world {
+	t.Helper()
+
 	world := &world{clock: &clock{at: time.Now()}, log: &strings.Builder{}}
-	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), Now: world.clock.now}))(t)
+	world.store = assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir(), MaxStorage: storage, Now: world.clock.now}))(t)
 
 	sender := send.New(world.store, &send.Options{Page: page, Server: server, Log: slog.New(slog.NewTextHandler(world.log, nil)), Now: world.clock.now})
+	world.sender = sender
 	ctx, stop := context.WithCancel(t.Context())
 
 	var work sync.WaitGroup
@@ -185,6 +195,30 @@ func TestTriesAgainAndSaysWhy(t *testing.T) {
 	<-fake.Mails
 }
 
+// A mail server that takes a connection and then says nothing is noticed long before the time for the mail is over.
+func TestNoticesAServerThatHangs(t *testing.T) {
+	t.Parallel()
+
+	silent := assert.Must((&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0"))(t)
+
+	host, port, err := net.SplitHostPort(silent.Addr().String())
+	assert.OK(t, err)
+
+	world := start(t, &mail.Server{Host: host, Port: port, Security: mail.Open, From: netmail.Address{Address: "forms@example.org"}})
+	assert.Equal(t, "nothing to do", world.sender.Unanswered(), 0)
+	uid := world.add(t, &store.Form{Recipients: []string{recipient}})
+
+	for deadline := time.Now().Add(patience); world.sender.Unanswered() < 50*time.Millisecond; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("nobody noticed")
+		}
+	}
+
+	assert.OK(t, silent.Close())
+	world.until(t, uid, store.Waiting, 1)
+	assert.Equal(t, "it is over", world.sender.Unanswered(), 0)
+}
+
 func TestTriesForAboutThreeDays(t *testing.T) {
 	t.Parallel()
 
@@ -224,6 +258,27 @@ func TestMailsSummaries(t *testing.T) {
 type call struct {
 	header http.Header
 	body   string
+}
+
+// Whoever gets the entries learns that there is little room for them, before they are refused.
+func TestMailsAboutTheStorage(t *testing.T) {
+	t.Parallel()
+
+	fake := mailtest.Start(t, "")
+	world := startWith(t, server(fake), 16<<20)
+	owner := &store.Form{Recipients: []string{recipient}}
+	world.add(t, owner)
+	<-fake.Mails
+
+	big := &store.Arrival{Form: owner, Files: []form.File{{Name: "a", Content: make([]byte, 6600<<10)}}}
+	assert.Must(world.store.Add(big))(t)
+	<-fake.Mails
+	assert.OK(t, world.store.Summarize(t.Context()))
+
+	header, content := text(t, <-fake.Mails)
+	assert.Equal(t, "subject", header.Get("Subject"), "Contact: The storage for this form is almost full")
+	assert.Contains(t, content, "The storage for this form is almost full", page+"/settings")
+	assert.Lacks(t, content, "entries")
 }
 
 func TestCallsAWebhook(t *testing.T) {

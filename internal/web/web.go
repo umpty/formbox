@@ -30,6 +30,7 @@ const (
 	// One visitor can guess this often at once, and as often again in that time.
 	tries        = 10
 	triesTime    = time.Minute
+	tooSlow      = 5 * time.Second
 	versionBytes = 6
 	https        = "https"
 	loginPath    = "/login"
@@ -62,6 +63,8 @@ type Options struct {
 	Upload int64
 	// Blind tells whether a proxy hides the visitors.
 	Blind func() bool
+	// Unanswered tells for how long the mail server has been busy with a mail.
+	Unanswered func() time.Duration
 }
 
 // Web serves the pages.
@@ -334,7 +337,9 @@ type page struct {
 	Public  string
 	Trouble []store.Trouble
 	Usage   store.Usage
-	Data    any
+	// Slow is for how many seconds the mail server has said nothing, when that is too long.
+	Slow int
+	Data any
 }
 
 func (w *Web) show(writer http.ResponseWriter, request *http.Request, name string, content *page) error {
@@ -356,6 +361,10 @@ func (w *Web) showStatus(writer http.ResponseWriter, request *http.Request, stat
 		}
 
 		content.Trouble, content.Usage = trouble, usage
+
+		if silent := w.options.Unanswered(); silent >= tooSlow {
+			content.Slow = int(silent.Seconds())
+		}
 	}
 
 	var buffer strings.Builder

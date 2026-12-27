@@ -555,22 +555,34 @@ func TestABurstOfUploadsGetsAnswers(t *testing.T) {
 func TestTheStorageIsNotForOneVisitor(t *testing.T) {
 	t.Parallel()
 
+	// The texts take what the files left.
+	files := func(number int) (kind string, body []byte) { return upload(t, strconv.Itoa(number), 9<<20) }
+	texts := func(number int) (kind string, body []byte) {
+		return "application/x-www-form-urlencoded", []byte(messageKey + "=" + strings.Repeat(strconv.Itoa(number%10), 250<<10))
+	}
+
 	for _, test := range []struct {
 		name      string
 		addresses int
-	}{{"one address", 1}, {"twenty addresses", 20}} {
+		files     int
+	}{{"one address", 1, 4}, {"twenty addresses", 20, 20}} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
 			coverage.Lock()
 			defer coverage.Unlock()
 
-			running := serve(t, t.TempDir(), "--max-storage", "100M")
+			running := serve(t, t.TempDir(), "--max-storage", "40M")
 			owner := settle(t, running, uploads, "yes")
 			paths := []string{owner.path, newForm(t, running, owner, uploads, "yes"), newForm(t, running, owner)}
 
-			for number := range 40 {
-				kind, body := upload(t, strconv.Itoa(number), 9<<20)
+			for number := range 20 {
+				pack := files
+				if number >= test.files {
+					pack = texts
+				}
+
+				kind, body := pack(number)
 				from := fmt.Sprintf("198.51.100.%d", number%test.addresses)
 				running.ask(t, request{from, paths[number%2], kind, bytes.NewReader(body), len(body)})
 			}

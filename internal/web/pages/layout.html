@@ -35,6 +35,9 @@
       <p class="notice{{if eq .Level 2}} error{{end}}" role="alert"><a href="/?form={{.ID}}&amp;state=all">{{plain .Name}}</a>: {{if eq .Level 2}}part of the storage full, entries are refused{{else}}part of the storage almost full{{end}}</p>
       {{- end}}
       {{- end}}
+      {{- with .Slow}}
+      <p class="notice" role="alert">The mail server has not answered for {{.}} seconds</p>
+      {{- end}}
       {{- range .Trouble}}
       <form class="notice error trouble" method="post" action="/retry">
         <input type="hidden" name="kind" value="{{.Kind}}">

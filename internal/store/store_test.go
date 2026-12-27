@@ -762,6 +762,33 @@ func TestWarnsWhenTheLargestFilesDoNotFit(t *testing.T) {
 	assert.Equal(t, "the form that takes files", assert.Must(world.Usage(t.Context()))(t).Forms, []store.FormLevel{{ID: owner.ID, Name: called, Level: store.Tight}})
 }
 
+// Pages and the hourly work measure at any time, also while somebody makes and deletes forms.
+func TestMeasuresWhileFormsComeAndGo(t *testing.T) {
+	t.Parallel()
+
+	world := open(t)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		for range 300 {
+			made := world.form(t, nil)
+			world.add(t, made, "one")
+			assert.OK(t, world.DeleteForm(t.Context(), made.ID))
+		}
+	}()
+
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+			assert.Must(world.Usage(t.Context()))(t)
+		}
+	}
+}
+
 func TestWarnsBeforeTheStorageIsFull(t *testing.T) {
 	t.Parallel()
 

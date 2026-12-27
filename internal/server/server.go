@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -47,6 +48,7 @@ const (
 	smallBody  = 16 << 10
 	leastBody  = 128 << 10
 	leastRest  = 32 << 20
+	ownMemory  = 128 << 20
 	inAll      = 4
 	inForm     = 3
 	forVisitor = 2
@@ -125,7 +127,7 @@ func (s *Server) assemble(code string) error {
 
 	pages, err := web.New(s.store, &web.Options{
 		URL: s.settings.Public, Version: s.version, SetupCode: code, Log: s.log, Now: s.now, Mail: mailer, Test: s.sender.Test,
-		Upload: s.settings.MaxUpload, Blind: func() bool { return s.settings.Public.Scheme == secureScheme && s.post.Blind() },
+		Upload: s.settings.MaxUpload, Unanswered: s.sender.Unanswered, Blind: func() bool { return s.settings.Public.Scheme == secureScheme && s.post.Blind() },
 	})
 	if err != nil {
 		return fmt.Errorf("pages: %w", err)
@@ -134,6 +136,12 @@ func (s *Server) assemble(code string) error {
 	s.web = pages
 	limits := post.Limits{Upload: s.settings.MaxUpload, Rate: s.settings.Rate, Storage: s.settings.MaxStorage}
 	limits.Share = s.bodies(&limits)
+
+	// Large entries leave much behind that is not used any more. Without a limit the program would let as much gather as
+	// it uses. Whoever sets a limit from outside knows better.
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(limits.Share.Memory + ownMemory)
+	}
 
 	s.post, err = post.New(s.store, &post.Options{
 		Limits: limits,

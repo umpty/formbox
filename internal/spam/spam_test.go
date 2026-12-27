@@ -54,12 +54,12 @@ func TestFindsWhatFormsGet(t *testing.T) {
 	t.Parallel()
 
 	for _, fields := range [][]string{
-		{nameField, "x", messageField, `Cheap pills <a href="http://pills.example">here</a>`},
+		{nameField, "x", messageField, `Cheap viagra and cialis <a href="http://pills.example">here</a>`},
 		{nameField, "x", messageField, "[url=http://casino.example]Casino[/url] best bonus"},
 		{nameField, "x", messageField, "Make $5000 per week from home! 100% free, click here: https://bit.ly/3xYzAbC"},
 		{nameField, "x", messageField, "\U0001d401\U0001d428\U0001d42e\U0001d42c\U0001d42c \U0001d41f\U0001d42b\U0001d41e\U0001d41e now https://t.me/bonus win cash today"},
-		{nameField, "x", messageField, "Hot girls want to meet you tonight http://a.example/1 http://a.example/2 https://bit.ly/3 free sex chat"},
-		{nameField, "Get rich http://a.example/x", messageField, "See https://bit.ly/3xYzAbC"},
+		{nameField, "x", messageField, "Hot girls want to meet you tonight http://a.example/1 http://a.example/2 https://bit.ly/3 free porn, no deposit casino"},
+		{nameField, "Get rich http://a.example/x", messageField, "bitcoin and forex, passive income"},
 		{nameField, "xKqLwRtYbNv", messageField, "wQpZxRtYuBn", "subject", "https://bit.ly/3xYzAbC"},
 	} {
 		if clues := judge(fields...); spam.Sum(clues) < spam.Enough {
@@ -68,19 +68,77 @@ func TestFindsWhatFormsGet(t *testing.T) {
 	}
 }
 
-// offers are written for this test, in the way of what contact forms get. They say nothing about how much is found.
+// The offers are written for this test, in the way of what contact forms get. They say nothing about how much is found.
+// Those that only have the words that a customer has too are not.
 func TestFindsOffers(t *testing.T) {
 	t.Parallel()
 
-	var offers []string
-
+	offers := map[string][]string{}
 	assert.OK(t, json.Unmarshal(assert.Must(os.ReadFile(filepath.Join("testdata", "offers.json")))(t), &offers))
 
-	for _, offer := range offers {
-		if clues := judge(nameField, "Eric Jones", "email", "eric@example.org", messageField, offer); spam.Sum(clues) < spam.Enough {
-			t.Errorf("only %d points for %q: %v", spam.Sum(clues), offer, clues)
+	for kind, texts := range offers {
+		for _, offer := range texts {
+			clues := judge(nameField, "Eric Jones", "email", "eric@example.org", messageField, offer)
+			if found := spam.Sum(clues) >= spam.Enough; found != (kind == "found") {
+				t.Errorf("%s, but %d points for %q: %v", kind, spam.Sum(clues), offer, clues)
+			}
 		}
 	}
+}
+
+// The messages are written for this test, twenty in each of ten languages, by what people really ask and spam also has:
+// links, prizes, loans, search engines, capitals. None may be suspected, also not from a browser that hides the site.
+func TestLeavesDifficultMessagesAlone(t *testing.T) {
+	t.Parallel()
+
+	messages := map[string][]string{}
+	assert.OK(t, json.Unmarshal(assert.Must(os.ReadFile(filepath.Join("testdata", "honest.json")))(t), &messages))
+
+	count := 0
+
+	for language, texts := range messages {
+		for _, text := range texts {
+			count++
+
+			fields := []form.Field{{Name: nameField, Value: "Ann Lee"}, {Name: "email", Value: "ann@example.org"}, {Name: messageField, Value: text}}
+			browser := &spam.Browser{Language: language, Agent: "Mozilla/5.0"}
+
+			if clues := spam.Judge(&spam.Message{Text: true, Fields: fields, Browser: browser}); spam.Sum(clues) >= spam.Enough {
+				t.Errorf("%s: %d points for %q: %v", language, spam.Sum(clues), text, clues)
+			}
+		}
+	}
+
+	assert.Equal(t, "messages", count, 200)
+}
+
+func TestPhrasesNeverSuffice(t *testing.T) {
+	t.Parallel()
+
+	clues := judge(messageField, "seo backlink bitcoin forex casino jackpot viagra cialis crypto usdt")
+	for _, clue := range clues {
+		if clue.Kind == spam.Topic {
+			assert.True(t, "with a browser that hides the site", clue.Points+2 < spam.Enough)
+
+			return
+		}
+	}
+
+	t.Error("nothing was found")
+}
+
+func TestOneLinkIsOneClue(t *testing.T) {
+	t.Parallel()
+
+	for _, text := range []string{
+		"https://wa.me/31612345678", "https://bit.ly/3xYzAbC", "https://bit.ly/3xYzAbC, https://bit.ly/3xYzAbC", "a.example.com b.example.com c.example.com d.example.com e.example.com",
+		`<a href="https://bit.ly/3xYzAbC">https://bit.ly/3xYzAbC</a>`,
+	} {
+		assert.Equal(t, text, len(judge(nameField, text, messageField, text)), 1)
+	}
+
+	assert.Equal(t, "a chat with a customer", judge(messageField, "https://wa.me/31612345678"), []spam.Clue{{Kind: spam.Bare, Points: 4}})
+	assert.Equal(t, "a fault on a page", len(judge(messageField, `Your page shows <a href="/prices"> and <a href="mailto:x@example.org"> and </a> as text`)), 0)
 }
 
 func TestEveryClue(t *testing.T) {
@@ -92,7 +150,8 @@ func TestEveryClue(t *testing.T) {
 	}{
 		{spam.Topic, []string{messageField, "casino"}},
 		{spam.Link, []string{messageField, "see http://example.com for the details of what I mean, and tell me what you think of it all"}},
-		{spam.Links, []string{messageField, "a.example.com b.example.com/x www.example.org"}},
+		{spam.Links, []string{messageField, "a.example.com b.example.com/x www.example.org c.example.com d.example.com"}},
+		{spam.Anchor, []string{messageField, `see <a class="x" href="https://a.example">this</a>`}},
 		{spam.NameLink, []string{nameField, "example.com", messageField, "x"}},
 		{spam.Bare, []string{messageField, "http://example.com"}},
 		{spam.Shortened, []string{messageField, "https://t.me/x"}},

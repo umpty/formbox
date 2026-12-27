@@ -67,17 +67,26 @@ func isStyled(letter rune) bool {
 	return letter >= firstStyled && letter <= 0x1d7ff || letter >= 0x1f130 && letter <= 0x1f189 || letter >= 0x24b6 && letter <= 0x24e9
 }
 
-// links finds the addresses that somebody could follow, also those without http in front. A mail address is none.
+// countedLinks is more than any rule needs to know.
+const countedLinks = 20
+
+// links finds the addresses that somebody could follow, also those without http in front, each once. A mail address is none.
 func links(text string) []string {
 	var found []string
+
+	note := func(link string) {
+		if len(found) < countedLinks && !slices.Contains(found, link) {
+			found = append(found, link)
+		}
+	}
 
 	for word := range strings.FieldsFuncSeq(text, separates) {
 		word = strings.TrimRight(word, ".,;:!?")
 
 		if start := strings.Index(word, "://"); start > 0 {
-			found = append(found, word[start+len("://"):])
+			note(word[start+len("://"):])
 		} else if !strings.Contains(word, "@") && looksLikeHost(word) {
-			found = append(found, word)
+			note(word)
 		}
 	}
 
@@ -110,15 +119,33 @@ func isOneOf(text string, choices ...string) bool {
 	return slices.Contains(choices, text)
 }
 
+// markup finds the links of forums, which mean nothing in a contact form and only programs send.
 func markup(text string) bool {
-	return containsAny(text, "<a href", "<a rel", "[url=", "[url]", "[link=", "</a>", "[/url]")
+	return containsAny(text, "[url=http", "[url]http", "[link=http")
+}
+
+// anchored finds HTML that leads to another site. Whoever reports a fault on a page writes HTML too.
+func anchored(text string) bool {
+	for rest := text; ; {
+		_, after, found := strings.Cut(rest, "<a ")
+		if !found {
+			return false
+		}
+
+		tag, _, _ := strings.Cut(after, ">")
+		if containsAny(tag, "href=\"http", "href='http", "href=http") {
+			return true
+		}
+
+		rest = after
+	}
 }
 
 // isShortened finds links that hide where they go.
 func isShortened(link string) bool {
 	host, _, path := strings.Cut(link, "/")
 
-	return path && isOneOf(host, "bit.ly", "t.me", "tinyurl.com", "goo.gl", "cutt.ly", "is.gd", "rebrand.ly", "t.co", "wa.me", "telegra.ph",
+	return path && isOneOf(host, "bit.ly", "t.me", "tinyurl.com", "goo.gl", "cutt.ly", "is.gd", "rebrand.ly", "t.co", "telegra.ph",
 		"clck.ru", "ow.ly", "shorturl.at", "rb.gy", "s.id", "vk.cc")
 }
 

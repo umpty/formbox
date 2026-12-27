@@ -60,11 +60,15 @@ type Sender struct {
 	store   *store.Store
 	options *Options
 	clients map[guard.Reach]*http.Client
+
+	mutex sync.Mutex
+	// talking are the mails on their way, with when they began.
+	talking map[*store.Delivery]time.Time
 }
 
 // New makes a sender.
 func New(storage *store.Store, options *Options) *Sender {
-	return &Sender{store: storage, options: options, clients: map[guard.Reach]*http.Client{
+	return &Sender{store: storage, options: options, talking: map[*store.Delivery]time.Time{}, clients: map[guard.Reach]*http.Client{
 		guard.Public: client(guard.Public), guard.Internal: client(guard.Internal),
 	}}
 }
@@ -247,7 +251,7 @@ func (s *Sender) mail(ctx context.Context, delivery *store.Delivery) error {
 	}
 
 	if delivery.Summary != nil {
-		return s.options.Server.Send(ctx, s.summaryOf(&owner, delivery)) //nolint:wrapcheck // the mail says what it was doing
+		return s.talk(ctx, delivery, s.summaryOf(&owner, delivery))
 	}
 
 	entry, err := s.store.EntryOf(ctx, delivery)
@@ -255,7 +259,36 @@ func (s *Sender) mail(ctx context.Context, delivery *store.Delivery) error {
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 
-	return s.options.Server.Send(ctx, s.mailOf(&owner, &entry, delivery)) //nolint:wrapcheck // the mail says what it was doing
+	return s.talk(ctx, delivery, s.mailOf(&owner, &entry, delivery))
+}
+
+// Unanswered tells for how long the mail server has been busy with a mail. One that takes a mail and says nothing more
+// would only be noticed when the time for it is over.
+func (s *Sender) Unanswered() time.Duration {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	var longest time.Duration
+	for _, began := range s.talking {
+		longest = max(longest, time.Since(began))
+	}
+
+	return longest
+}
+
+func (s *Sender) talk(ctx context.Context, delivery *store.Delivery, message *mail.Message) error {
+	s.mutex.Lock()
+	s.talking[delivery] = time.Now()
+	s.mutex.Unlock()
+
+	defer func() {
+		s.mutex.Lock()
+		defer s.mutex.Unlock()
+
+		delete(s.talking, delivery)
+	}()
+
+	return s.options.Server.Send(ctx, message) //nolint:wrapcheck // the mail says what it was doing
 }
 
 // Test sends a mail that says nothing, to see whether mail arrives.

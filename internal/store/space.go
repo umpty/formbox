@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -98,26 +100,13 @@ func (s *Store) Usage(ctx context.Context) (Usage, error) {
 		return usage, err
 	}
 
-	rows, err := s.read.QueryContext(ctx, "SELECT id, name FROM forms WHERE deleted = 0 ORDER BY name COLLATE NOCASE, id")
-	if err != nil {
-		return usage, wrap("forms", err)
-	}
-
-	forms, err := collectRows(rows, func(scan func(...any) error) (FormLevel, error) {
-		var one FormLevel
-
-		failure := scan(&one.ID, &one.Name)
-
-		return one, wrap("forms", failure)
-	})
-
-	for _, one := range forms {
-		if one.Level = held.level(one.ID, room, s.options.Largest); one.Level > usage.Level {
-			usage.Forms = append(usage.Forms, one)
+	for _, id := range slices.Sorted(maps.Keys(held.forms)) {
+		if level := held.level(id, room, s.options.Largest); level > usage.Level {
+			usage.Forms = append(usage.Forms, FormLevel{ID: id, Name: held.forms[id].name, Level: level})
 		}
 	}
 
-	return usage, err
+	return usage, nil
 }
 
 // look measures what is used and how much still fits.
@@ -174,12 +163,13 @@ type held struct {
 type holding struct {
 	all, suspected int64
 	uploads        bool
+	name           string
 }
 
 type querying func(ctx context.Context, query string, arguments ...any) (*sql.Rows, error)
 
 func (*Store) held(ctx context.Context, query querying) (*held, error) {
-	rows, err := query(ctx, `SELECT f.id, coalesce(sum(h.size), 0), coalesce(sum(h.size) FILTER (WHERE h.state = 'suspected'), 0), f.uploads
+	rows, err := query(ctx, `SELECT f.id, coalesce(sum(h.size), 0), coalesce(sum(h.size) FILTER (WHERE h.state = 'suspected'), 0), f.uploads, f.name
 		FROM forms f LEFT JOIN holdings h ON h.form_id = f.id WHERE f.deleted = 0 GROUP BY f.id`)
 	if err != nil {
 		return nil, wrap("holdings", err)
@@ -193,7 +183,7 @@ func (*Store) held(ctx context.Context, query querying) (*held, error) {
 			one holding
 		)
 
-		failure := scan(&id, &one.all, &one.suspected, &one.uploads)
+		failure := scan(&id, &one.all, &one.suspected, &one.uploads, &one.name)
 		found.forms[id] = &one
 		found.suspected += one.suspected
 

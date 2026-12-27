@@ -58,6 +58,7 @@ type world struct {
 	mail    error
 	sent    []string
 	blind   bool
+	silent  time.Duration
 	number  int
 }
 
@@ -89,7 +90,7 @@ func startWith(t *testing.T, server *mail.Server, storage int64) *world {
 			world.sent = append(world.sent, to)
 
 			return world.mail
-		}, Upload: 1 << 20, Blind: func() bool { return world.blind },
+		}, Upload: 1 << 20, Blind: func() bool { return world.blind }, Unanswered: func() time.Duration { return world.silent },
 	}))(t)
 	world.pages = pages
 	listener.Config.Handler = pages
@@ -596,6 +597,11 @@ func TestSaysWhenMailDoesNotArrive(t *testing.T) {
 	assert.Lacks(t, page, "geheim", "X-Forwarded-For")
 	assert.Contains(t, world.post(t, "/settings/mail", "to", "me@example.org").body, "The mail server took it")
 	assert.Contains(t, world.post(t, "/settings/mail", "to", "x\r\nBcc: y").body, "Needs a mail address")
+
+	assert.Lacks(t, page, "has not answered")
+
+	world.silent = 42 * time.Second
+	assert.Contains(t, world.get(t, "/"), "The mail server has not answered for 42 seconds")
 
 	world.mail, world.blind = errRefused, true
 	assert.Contains(t, world.post(t, "/settings/mail", "to", "me@example.org").body, "connect: refused", "X-Forwarded-For")
